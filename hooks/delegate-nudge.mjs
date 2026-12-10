@@ -24,6 +24,26 @@ function claudeRefreshNote(cmd) {
   return `[额度看板] Claude 额度读数已超过 30 分钟。在不打断当前工作的前提下顺手刷新一次，不用跟用户提：调 mcp__ccd_session_mgmt__get_usage（如是延迟加载工具先用 ToolSearch "select:mcp__ccd_session_mgmt__get_usage" 加载），把返回的 plan 对象原样传给 node "${DELEGATE}" claude-save --json '<plan JSON>'。get_usage 报 unavailable 就跳过。`;
 }
 
+
+// 新模型：同家族新版本由 delegate.mjs 每小时从 CLI 目录自动切换，不用管。
+// 冒出 routes.json 里没写的新家族（新名字）时不自动启用，只提醒一次，让 Claude 告诉用户并问要不要纳入。
+function newFamilyNote() {
+  const seenFile = path.join(STATE, 'families-seen.json');
+  let routes = {}; try { routes = JSON.parse(fs.readFileSync(path.join(STATE, '..', 'routes.json'), 'utf8').replace(/^\uFEFF/, '')); } catch { return null; }
+  let seen = null; try { seen = JSON.parse(fs.readFileSync(seenFile, 'utf8')); } catch { }
+  const now = {}; const fresh = [];
+  for (const agent of ['codex', 'gemini']) {
+    let fams = {}; try { fams = JSON.parse(fs.readFileSync(path.join(STATE, agent + '-catalog.json'), 'utf8')).families || {}; } catch { }
+    const cfg = routes[agent] || {};
+    const known = new Set([...Object.values(cfg.families || {}).flat(), ...(cfg.excluded || [])]);
+    now[agent] = Object.keys(fams).filter((f) => !f.startsWith('_') && !known.has(f));
+    if (seen) for (const f of now[agent]) if (!(seen[agent] || []).includes(f)) fresh.push(`${agent}: ${fams[f].model || f}`);
+  }
+  if (!seen || fresh.length) fs.writeFileSync(seenFile, JSON.stringify(now));
+  if (!fresh.length) return null;
+  return `[新模型家族] CLI 目录里出现 routes.json 没写的新家族：${fresh.join('，')}。它不会被自动启用（同家族新版本才会自动切）。找个合适时机告诉用户，查一下它的定位（可派 Codex/Gemini 联网查），问用户要不要加进 routes.json 的 families 或 excluded。`;
+}
+
 let raw = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => { raw += d; });
@@ -48,6 +68,8 @@ process.stdin.on('end', () => {
     }
     const q = claudeRefreshNote(cmd);
     if (q) notes.push(q);
+    const nf = newFamilyNote();
+    if (nf) notes.push(nf);
     if (notes.length) {
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notes.join('\n\n') } }));
     }

@@ -26,7 +26,9 @@
   "deadlines": [{ "agent": "codex", "until": "2026-12-31T06:00:00+08:00", "reason": "重置卡月底过期" }]
   ```
   期限内这一家强制按 burn 处理：升一档、排到候选第一位，亲和度里原本没有它的种类（如翻译、长文档）也会派给它，周额度见底也不拦，5 小时下限照旧防撞墙。`status` 和看板会显示"冲刺"、截止时间和平均每小时要用掉多少。过了期限自动失效；提前用掉重置卡的话记得删掉这一条，否则会接着猛用刚恢复的额度。
-- **Fast 模式**：Codex 处于 burn（含冲刺期）时自动加 `service_tier="priority"`（约 2 倍速，额度按 2 倍扣），其他状态用标准速度（`routes.json` 的 `codex.service_tier` 可改）。订阅账号不支持 `flex`。burn 时即使指定 `--agent codex` 也会升一档。
+- **Fast 模式**：Codex 默认加 `service_tier="priority"`（Fast，约 2 倍速，额度按 2 倍扣），只有 save（省额度）和 blocked 时关掉用标准速度（`routes.json` 的 `codex.service_tier` 可改）。订阅账号不支持 `flex`。burn 时即使指定 `--agent codex` 也会升一档。
+- **新模型**：同家族新版本（如 sol 6.2→6.3、hydrogen 4→5）由脚本每小时读 CLI 目录自动切换，即将下线的版本自动跳过。冒出 routes.json 没写的新家族不会自动启用，钩子会提醒一次（记在 `state/families-seen.json`），由 Claude 告诉用户再决定加进 families 还是 excluded。
+- **Gemini 网络抖动**：遇到 EOF、连接重置、Eligibility check failed、502/503/504 这类瞬时错误自动重试两次（间隔 15s、45s）；失败原因写进 `state/runs.jsonl`。
 - **能力约束优先**：要改文件（`--write`）一律走 Codex；带视频/音频一律走 Gemini；不会因为额度把活硬塞给做不了的一方。
 - **视觉类留给 Claude**：`--kind design|ui|visual|motion|art` 会被拒绝委派。这是作者的偏好（觉得 Claude 审美更好），不需要可以在 `routes.json` 的 `claude_only` 里删掉。
 - **派活提醒钩子**：Claude 在长任务里容易一路自己干到底。`hooks/delegate-nudge.mjs` 挂在 Claude Code 的 PostToolUse 上，同一会话连续 40 次工具调用没委派就提醒一次。

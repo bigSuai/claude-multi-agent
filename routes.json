@@ -36,9 +36,9 @@
       "luna"
     ],
     "service_tier": {
-      "_note": "Codex 速度档。priority=Fast（约2倍速、多耗额度），default=标准；flex 在订阅账号上不支持。只在 burn（含冲刺期）开 Fast。",
+      "_note": "Codex 速度档。priority=Fast（约2倍速、额度按2倍扣），default=标准；flex 在订阅账号上不支持。默认开 Fast，只有 save（省额度）和 blocked 时关。",
       "burn": "priority",
-      "normal": "default",
+      "normal": "priority",
       "save": "default",
       "blocked": "default"
     },

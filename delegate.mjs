@@ -95,7 +95,10 @@ async function geminiCatalog(fresh) {
   const cached = readJson(cacheFile);
   if (!fresh && cached && Date.now() - cached.at < 3600e3) return cached.families;
   const r = await sh(PYTHON, ['-B', BRIDGE, 'catalog'], { timeoutMs: 150000 });
-  if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(-500));
+  if (r.code !== 0) {
+    if (cached && cached.families) return cached.families; // 联网失败时先用旧目录
+    throw new Error((r.err || r.out).trim().slice(-500));
+  }
   const families = {};
   const ignored = [];
   for (const id of JSON.parse(r.out).models) {
@@ -328,7 +331,7 @@ async function selftestRoutes() {
 // ---------- 执行 ----------
 // Codex 速度档：priority = Fast（约 2 倍速、额度消耗更多），default = 标准。按额度状态选，不跟随 ~/.codex/config.toml 的全局设置。
 function codexServiceTier(mode) {
-  const m = (ROUTES.codex.service_tier || { burn: 'priority', normal: 'default', save: 'default', blocked: 'default' });
+  const m = (ROUTES.codex.service_tier || { burn: 'priority', normal: 'priority', save: 'default', blocked: 'default' });
   return m[mode] || 'default';
 }
 async function runCodex({ model, effort, prompt, cwd, write, timeout, images, textFiles = [], serviceTier = 'default' }) {
@@ -349,6 +352,18 @@ async function runCodex({ model, effort, prompt, cwd, write, timeout, images, te
   if (r.killed) throw new Error(`Codex 超时（${timeout}s）`);
   if (r.code !== 0 || !response) throw new Error('Codex 失败: ' + (r.err || r.out).trim().slice(-1500));
   return { response, usage };
+}
+// Gemini 偶发网络抖动（经代理访问 googleapis 时 EOF / 连接重置等）：只对这类瞬时错误自动重试两次，间隔 15s、45s
+const TRANSIENT_RE = /\bEOF\b|ECONNRESET|connection reset|TLS handshake|i\/o timeout|Eligibility check failed|\b(502|503|504)\b|UNAVAILABLE|temporarily unavailable/i;
+async function runGeminiRetry(args) {
+  const waits = [15, 45];
+  for (let i = 0; ; i++) {
+    try { const out = await runGemini(args); if (i) out.retries = i; return out; }
+    catch (e) {
+      if (i >= waits.length || !TRANSIENT_RE.test(e.message)) { if (i) e.message += `（已重试 ${i} 次）`; throw e; }
+      await new Promise((r) => setTimeout(r, waits[i] * 1000));
+    }
+  }
 }
 async function runGemini({ model, prompt, timeout, images, videos, audios, textFiles, reviewVideo }) {
   fs.mkdirSync(TMP, { recursive: true });
@@ -456,20 +471,20 @@ async function main() {
     const cat = r.agent === 'codex' ? await codexCatalog(o.fresh) : await geminiCatalog(o.fresh);
     const pick = pickModel(r.agent, cat, r.tier, kind);
     const serviceTier = r.agent === 'codex' ? codexServiceTier(r.quotas.codex.mode) : undefined;
-    if (serviceTier === 'priority') r.reasons.push('codex 处于 burn，开 Fast 模式（约 2 倍速，额度消耗更快）');
+    if (serviceTier) r.reasons.push(serviceTier === 'priority' ? 'Codex 开 Fast 模式（约 2 倍速，额度按 2 倍扣）' : `codex 处于 ${r.quotas.codex.mode}，关 Fast，用标准速度`);
     const receipt = { agent: r.agent, model: pick.model, effort: pick.effort, service_tier: serviceTier, tier_requested: tier, tier_used: r.tier, kind,
       routing: r.reasons, quota_before: { [r.agent]: r.quotas[r.agent].note } };
     try {
       const out = r.agent === 'codex'
         ? await runCodex({ model: pick.model, effort: pick.effort, prompt, cwd, write: !!o.write, timeout, images: o.image, textFiles: o['text-file'], serviceTier })
-        : await runGemini({ model: pick.model, prompt, timeout, images: o.image, videos: o.video, audios: o.audio, textFiles: o['text-file'], reviewVideo: o['review-video'] });
+        : await runGeminiRetry({ model: pick.model, prompt, timeout, images: o.image, videos: o.video, audios: o.audio, textFiles: o['text-file'], reviewVideo: o['review-video'] });
       Object.assign(receipt, { ok: true, ...out });
       if (r.agent === 'gemini' && o.write) receipt.note = 'Gemini 通道只读，未改动文件；按回稿由 Claude 落地';
       if (r.agent === 'gemini' && o.cwd && !o['text-file'].length) receipt.warning = 'Gemini 在隔离空目录运行，看不到 --cwd；需要它读的文件请用 --text-file 传入';
     } catch (e) { Object.assign(receipt, { ok: false, error: e.message }); }
     receipt.secs = Math.round((Date.now() - t0) / 1000);
     fs.appendFileSync(path.join(STATE, 'runs.jsonl'), JSON.stringify({ ts: new Date().toISOString(), agent: receipt.agent, model: receipt.model,
-      effort: receipt.effort, ...(serviceTier ? { service_tier: serviceTier } : {}), tier: receipt.tier_used, kind, ok: receipt.ok, secs: receipt.secs }) + '\n');
+      effort: receipt.effort, ...(serviceTier ? { service_tier: serviceTier } : {}), tier: receipt.tier_used, kind, ok: receipt.ok, secs: receipt.secs, ...(receipt.ok ? {} : { error: String(receipt.error || '').slice(0, 300) }) }) + '\n');
     return receipt;
   }));
   return results.length === 1 ? results[0] : { results };
