@@ -74,7 +74,11 @@
         "role": "complex",
         "effort": "xhigh"
       }
-    }
+    },
+    "excluded": [
+      "carbon"
+    ],
+    "_excluded_note": "carbon（Gemini 4 Carbon）：深度推理/验证型，速度约 Hydrogen 的 1/2.5、Pro 额度消耗约 Neon 的 3 倍，编码和综合分不如 Neon XHigh，不进自动路由。跨系统根因调查、复杂架构复核时手动用：--agent gemini --family carbon --tier hard（2026-12 调研）。"
   },
   "affinity": {
     "code": [

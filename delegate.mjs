@@ -114,11 +114,13 @@ async function geminiCatalog(fresh) {
   return families;
 }
 
-function pickModel(agent, catalog, tier, kind) {
+function pickModel(agent, catalog, tier, kind, familyOverride) {
   const cfg = ROUTES[agent];
   const t = cfg.tiers[tier];
   const role = (cfg.kind_role_override || {})[kind] || t.role;
-  for (const fam of cfg.families[role]) {
+  // --family 手动指定家族（可用 excluded 里的，如 carbon），仍取该家族最新版本，思考档位按 tier 取最接近的
+  if (familyOverride && !catalog[familyOverride]) throw new Error(`${agent} 目录里没有家族 ${familyOverride}，可选: ${Object.keys(catalog).filter((f) => !f.startsWith('_')).join(', ')}`);
+  for (const fam of familyOverride ? [familyOverride] : cfg.families[role]) {
     const f = catalog[fam];
     if (!f) continue;
     if (agent === 'codex') return { model: f.model, effort: nearestEffort(t.effort, f.efforts), family: fam, role };
@@ -454,7 +456,7 @@ async function main() {
     return { saved: true, ...rec };
   }
   if (cmd === 'selftest') return { assess: selftest(), routes: await selftestRoutes() };
-  if (cmd !== 'run') throw new Error('用法: delegate.mjs status [--fresh] | run --kind K --tier T [--agent auto|codex|gemini|both] (--task "..." | --task-file F) [--cwd D] [--write] ...');
+  if (cmd !== 'run') throw new Error('用法: delegate.mjs status [--fresh] | run --kind K --tier T [--agent auto|codex|gemini|both] [--family F] (--task "..." | --task-file F) [--cwd D] [--write] ...');
   const tier = o.tier || 'standard', kind = o.kind || 'code', agentArg = o.agent || 'auto';
   if ((ROUTES.claude_only || []).includes(kind) && agentArg === 'auto') throw new Error(`kind=${kind} 属于视觉/审美类，由 Claude 亲自完成，不委派。只想让别家做截图复核，用 --kind review --agent gemini --image 截图`);
   if (!TIERS.includes(tier)) throw new Error('tier 取值: ' + TIERS.join('|'));
@@ -469,7 +471,8 @@ async function main() {
     const needs = { write: !!o.write, media: !!(o.video.length || o.audio.length || o['review-video']) };
     const r = await route({ agent, tier, kind, needs });
     const cat = r.agent === 'codex' ? await codexCatalog(o.fresh) : await geminiCatalog(o.fresh);
-    const pick = pickModel(r.agent, cat, r.tier, kind);
+    if (o.family && agentArg !== r.agent) throw new Error('--family 需要同时用 --agent 指定对应的一家（codex 或 gemini）');
+    const pick = pickModel(r.agent, cat, r.tier, kind, o.family);
     const serviceTier = r.agent === 'codex' ? codexServiceTier(r.quotas.codex.mode) : undefined;
     if (serviceTier) r.reasons.push(serviceTier === 'priority' ? 'Codex 开 Fast 模式（约 2 倍速，额度按 2 倍扣）' : `codex 处于 ${r.quotas.codex.mode}，关 Fast，用标准速度`);
     const receipt = { agent: r.agent, model: pick.model, effort: pick.effort, service_tier: serviceTier, tier_requested: tier, tier_used: r.tier, kind,

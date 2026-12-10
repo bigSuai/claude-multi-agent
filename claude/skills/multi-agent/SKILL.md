@@ -74,6 +74,7 @@ Gemini 只能读本地文件（MP4/WAV）。网上的视频先用 yt-dlp 之类�
 - **冲刺期限**：`routes.json` 的 `deadlines` 里可以给某家设一个截止时间（例如重置卡快过期，要在那之前用完本周额度）。期限内脚本把它强制当 burn：升一档、排到候选第一位，翻译、长文档这类原本不归它的种类也会派给它，周下限不再拦（就是要用光），5 小时下限照旧。`status` / 看板里会显示"冲刺"和平均每小时要用掉多少。Claude 在冲刺期要主动多派：评审用 `--agent both`，原本自己做的非视觉活（查资料、写脚本、核对、第二意见）都派过去，档位往高了选。用户说"重置卡用了/用掉了"时，删掉 `deadlines` 里对应那条，否则会接着猛用刚恢复的额度。期限过了自动失效。
 - **Fast 模式**：Codex 默认加 `service_tier="priority"`（Fast，约 2 倍速，额度按 2 倍扣），只有 save（省额度）和 blocked 时关掉用标准速度，不跟随 `~/.codex/config.toml` 的全局设置。burn 时即使用 `--agent codex` 指定也会升一档（save 降档只在 auto 时做）。
 - **新模型**：同家族新版本（如 sol 6.2→6.3、hydrogen 4→5）由脚本每小时读 CLI 目录自动切换，即将下线的版本自动跳过。冒出 routes.json 没写的新家族不会自动启用，钩子会提醒一次（记在 `state/families-seen.json`），由 Claude 告诉用户再决定加进 families 还是 excluded。
+- **手动指定家族**：`--agent gemini --family carbon --tier hard` 这类写法跳过自动选家族，仍用该家族最新版本、思考档位按 tier 取最接近的；可以用 excluded 里的家族。Gemini 4 Carbon 是深度推理/验证型，比 Neon 慢、Pro 额度约耗 3 倍，综合和编码不如 Neon XHigh，所以不进自动路由；跨系统根因调查、复杂架构复核、长材料多层关系核对时手动用它。
 - **Gemini 网络抖动**：遇到 EOF、连接重置、Eligibility check failed、502/503/504 这类瞬时错误自动重试两次（间隔 15s、45s）；失败原因写进 `state/runs.jsonl`。
 - burn 不等于为了花额度而造活：只是把已有的、本来就值得做的工作（复核、测试、第二意见）多派一些。
 - 指定 `--agent` 时脚本不自动升降档，只在 `routing` 里提示状态。
