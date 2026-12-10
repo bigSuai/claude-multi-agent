@@ -1,0 +1,448 @@
+#!/usr/bin/env node
+// Claude 主控的多智能体委派路由：Codex CLI（ChatGPT 订阅）+ Antigravity CLI（Gemini 订阅）。
+// 用法见同目录 README.md。只用 Node 内置模块。
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROUTES = JSON.parse(fs.readFileSync(path.join(HERE, 'routes.json'), 'utf8'));
+const STATE = path.join(HERE, 'state');
+fs.mkdirSync(STATE, { recursive: true });
+const IS_WINDOWS = process.platform === 'win32';
+const PYTHON = process.env.MA_PYTHON || (IS_WINDOWS ? 'python' : 'python3');
+const BRIDGE = path.join(HERE, 'gemini', 'bridge.py');
+const npmCodex = process.env.APPDATA &&
+  path.join(process.env.APPDATA, 'npm', 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+const CODEX_JS = process.env.MA_CODEX_JS
+  ? path.resolve(process.env.MA_CODEX_JS)
+  : npmCodex && fs.existsSync(npmCodex) ? npmCodex : null;
+const CODEX_HOME = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+const TIERS = ['quick', 'standard', 'deep', 'hard', 'max'];
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const TMP = path.resolve(process.env.MA_TMP || path.join(os.tmpdir(), 'claude-multi-agent'));
+
+// ---------- 小工具 ----------
+function sh(cmd, args, { input = '', timeoutMs = 120000, cwd, windowsVerbatimArguments = false } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { cwd, windowsHide: true, windowsVerbatimArguments });
+    let out = '', err = '', killed = false;
+    const timer = setTimeout(() => { killed = true; child.kill(); }, timeoutMs);
+    child.stdout.setEncoding('utf8').on('data', (d) => { out += d; });
+    child.stderr.setEncoding('utf8').on('data', (d) => { err += d; });
+    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out, err: String(e), killed }); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, out, err, killed }); });
+    child.stdin.end(input);
+  });
+}
+
+function runCodexCli(args, options) {
+  if (CODEX_JS) return sh(process.execPath, [CODEX_JS, ...args], options);
+  if (!IS_WINDOWS) return sh('codex', args, options);
+
+  // cmd.exe parses the command, and the npm .cmd shim expands %* again.
+  const escapeCmd = (value) => value.replace(/([()\[\]%!^"<>&|;, *?])/g, '^$1');
+  const escaped = args.map((arg) => {
+    const quoted = '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1') + '"';
+    return escapeCmd(escapeCmd(quoted));
+  });
+  const command = '"codex.cmd ' + escaped.join(' ') + '"';
+  return sh(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/v:off', '/c', command],
+    { ...options, windowsVerbatimArguments: true });
+}
+const readJson = (f, dflt) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return dflt; } };
+const writeJson = (f, v) => fs.writeFileSync(f, JSON.stringify(v, null, 2));
+const verKey = (v) => v.split('.').map(Number);
+const verGt = (a, b) => { const x = verKey(a), y = verKey(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+function nearestEffort(want, supported) {
+  if (supported.includes(want)) return want;
+  const i = EFFORTS.indexOf(want);
+  for (let k = i; k >= 0; k--) if (supported.includes(EFFORTS[k])) return EFFORTS[k];
+  return supported.find((e) => EFFORTS.includes(e)) || supported[0];
+}
+
+// ---------- 模型目录（实时，缓存 1 小时）----------
+async function codexCatalog(fresh) {
+  const cacheFile = path.join(STATE, 'codex-catalog.json');
+  const cached = readJson(cacheFile);
+  if (!fresh && cached && Date.now() - cached.at < 3600e3) return cached.families;
+  const r = await runCodexCli(['debug', 'models'], { timeoutMs: 120000 });
+  if (r.code !== 0) {
+    // 读目录失败（多半是联网慢超时）时，有旧缓存就先用旧的，别让整次委派失败
+    if (cached && cached.families) return cached.families;
+    throw new Error('codex debug models 失败: ' + (r.killed ? '超时' : (r.err || r.out).slice(-500)));
+  }
+  const list = JSON.parse(r.out).models || [];
+  const families = {}; const ignored = [];
+  for (const m of list) {
+    if (m.visibility !== 'list' || m.upgrade) continue; // 隐藏或即将下线的不要
+    const hit = /^gpt-(\d+(?:\.\d+)*)(?:-([a-z][a-z0-9-]*))?$/.exec(m.slug);
+    if (!hit) { ignored.push(m.slug); continue; }
+    const ver = hit[1], fam = hit[2] || 'base';
+    if (!families[fam] || verGt(ver, families[fam].version)) {
+      families[fam] = { model: m.slug, version: ver, efforts: (m.supported_reasoning_levels || []).map((x) => x.effort) };
+    }
+  }
+  if (ignored.length) families._ignored = ignored;
+  writeJson(cacheFile, { at: Date.now(), families });
+  return families;
+}
+
+async function geminiCatalog(fresh) {
+  const cacheFile = path.join(STATE, 'gemini-catalog.json');
+  const cached = readJson(cacheFile);
+  if (!fresh && cached && Date.now() - cached.at < 3600e3) return cached.families;
+  const r = await sh(PYTHON, ['-B', BRIDGE, 'catalog'], { timeoutMs: 150000 });
+  if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(-500));
+  const families = {};
+  const ignored = [];
+  for (const id of JSON.parse(r.out).models) {
+    const hit = /^gemini-(\d+(?:\.\d+)*)-([a-z][a-z0-9-]*)-(low|medium|high|xhigh|max)$/.exec(id);
+    if (!hit) { ignored.push(id); continue; }
+    const [, ver, fam, eff] = hit;
+    const f = families[fam];
+    if (!f || verGt(ver, f.version)) families[fam] = { version: ver, efforts: { [eff]: id } };
+    else if (ver === f.version) f.efforts[eff] = id;
+  }
+  if (ignored.length) families._ignored = ignored;
+  writeJson(cacheFile, { at: Date.now(), families });
+  return families;
+}
+
+function pickModel(agent, catalog, tier, kind) {
+  const cfg = ROUTES[agent];
+  const t = cfg.tiers[tier];
+  const role = (cfg.kind_role_override || {})[kind] || t.role;
+  for (const fam of cfg.families[role]) {
+    const f = catalog[fam];
+    if (!f) continue;
+    if (agent === 'codex') return { model: f.model, effort: nearestEffort(t.effort, f.efforts), family: fam, role };
+    const eff = nearestEffort(t.effort, Object.keys(f.efforts));
+    return { model: f.efforts[eff], effort: eff, family: fam, role };
+  }
+  throw new Error(`${agent} 目录里没有角色 ${role} 对应的家族 ${cfg.families[role]}，运行 status 看 unmapped 并更新 routes.json`);
+}
+
+// ---------- 额度 ----------
+// 统一成 [{window:'5h'|'week', remaining, resets_at(ms), length_ms}]
+function codexWindowsFromRateLimits(rl) {
+  const out = [];
+  for (const w of [rl?.primary, rl?.secondary]) {
+    if (!w || w.used_percent == null) continue;
+    const len = (w.window_minutes || 0) * 60e3;
+    out.push({ window: w.window_minutes <= 600 ? '5h' : 'week', remaining: 100 - w.used_percent,
+      resets_at: (w.resets_at || 0) * 1000, length_ms: len });
+  }
+  return out;
+}
+function findRateLimits(text, withTime = false) {
+  let last = null, lastTs = 0;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.includes('rate_limits')) continue;
+    try {
+      const root = JSON.parse(line);
+      const stack = [root];
+      while (stack.length) {
+        const o = stack.pop();
+        if (o && typeof o === 'object') {
+          if (o.rate_limits && (o.rate_limits.primary || o.rate_limits.secondary)) { last = o.rate_limits; lastTs = Date.parse(root.timestamp) || 0; }
+          for (const v of Object.values(o)) if (v && typeof v === 'object') stack.push(v);
+        }
+      }
+    } catch { /* 非 JSON 行 */ }
+  }
+  return withTime ? (last && { rate_limits: last, at: lastTs }) : last;
+}
+function codexQuotaFromSessions() {
+  // 从最近的 Codex 会话记录里取（桌面版和 CLI 都会写），只看最近几份
+  const root = path.join(CODEX_HOME, 'sessions');
+  const files = [];
+  const walk = (d, depth) => { let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory() && depth < 4) walk(p, depth + 1); else if (e.name.endsWith('.jsonl')) files.push(p); } };
+  walk(root, 0);
+  files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  // 文件修改时间不可靠（旧会话被续用），以记录行自己的 timestamp 为准
+  let best = null;
+  for (const f of files.slice(0, 6)) {
+    const hit = findRateLimits(fs.readFileSync(f, 'utf8'), true);
+    if (hit && (!best || hit.at > best.at)) best = hit;
+  }
+  return best;
+}
+function codexQuota() {
+  const ledger = readJson(path.join(STATE, 'codex-quota.json'));
+  const sess = codexQuotaFromSessions();
+  const best = [ledger, sess].filter(Boolean).sort((a, b) => b.at - a.at)[0];
+  if (!best) return { known: false, windows: [] };
+  const ageH = (Date.now() - best.at) / 3600e3;
+  let windows = codexWindowsFromRateLimits(best.rate_limits);
+  // 窗口已重置的话，旧读数作废，按满额处理
+  windows = windows.map((w) => { if (!w.resets_at || w.resets_at >= Date.now() || !w.length_ms) return w;
+    let r = w.resets_at; while (r < Date.now()) r += w.length_ms; return { ...w, remaining: 100, resets_at: r }; });
+  return { known: true, stale: ageH > 6, age_hours: +ageH.toFixed(1), windows, plan: best.rate_limits.plan_type };
+}
+let geminiQuotaPromise = null;
+function geminiQuota() { return (geminiQuotaPromise ||= geminiQuotaRaw()); }
+async function geminiQuotaRaw() {
+  const cacheFile = path.join(STATE, 'gemini-quota.json');
+  const cached = readJson(cacheFile);
+  if (cached && Date.now() - cached.at < 300e3) return cached.q;
+  const r = await sh(PYTHON, ['-B', BRIDGE, 'usage'], { timeoutMs: 90000 });
+  if (r.code !== 0) return { known: false, error: (r.err || r.out).trim().slice(-300), windows: [] };
+  const windows = [];
+  for (const [pool, win, remaining, reset] of JSON.parse(r.out).rows) {
+    if (!/gemini/i.test(pool)) continue;
+    const week = /week/i.test(win);
+    const length_ms = week ? 7 * 864e5 : 5 * 3600e3;
+    let resets_at = Date.parse(reset);
+    if (!Number.isFinite(resets_at) || resets_at < Date.now()) resets_at = Date.now() + length_ms; // 满额时 agy 给 1970
+    windows.push({ window: week ? 'week' : '5h', remaining, resets_at, length_ms });
+  }
+  const q = { known: windows.length > 0, windows };
+  if (q.known) writeJson(cacheFile, { at: Date.now(), q });
+  return q;
+}
+// 额度状态：
+//   burn   临近重置还剩很多 → 升一档、优先派它、可多派交叉评审，别让额度过期作废
+//   normal 按匀速消耗
+//   save   离重置还早但剩得少 → 降一档、能换人就换人
+//   blocked 低于下限 → 只在能力上非它不可时才派
+// slack = 已过时间比例 − 已用比例，用于同状态下比较谁更闲
+function assess(q) {
+  const { five_hour_floor, weekly_floor, burn_hours, burn_margin, save_ratio } = ROUTES.quota;
+  if (!q.known) return { mode: 'normal', blocked: false, slack: 0, note: '额度未知，按中性处理' };
+  let slack = Infinity, blocked = false, mode = 'normal'; const notes = [];
+  const main = q.windows.find((w) => w.window === 'week') || q.windows[0];
+  for (const w of q.windows) {
+    const left = Math.max(0, w.resets_at - Date.now());
+    const leftFrac = w.length_ms ? Math.min(1, left / w.length_ms) : 0.5;
+    const s = (1 - leftFrac) * 100 - (100 - w.remaining);
+    const floor = w.window === '5h' ? five_hour_floor : weekly_floor;
+    if (w.remaining < floor) { blocked = true; notes.push(`${w.window} 只剩 ${w.remaining}%，低于下限`); }
+    notes.push(`${w.window} 剩 ${w.remaining}%，${(left / 3600e3).toFixed(1)}h 后重置`);
+    if (w !== main) continue; // 均衡只看主窗口（周），5h 只用来防撞墙
+    slack = s;
+    const evenNeed = leftFrac * 100;            // 按匀速，到重置前还该用掉多少
+    if (left / 3600e3 <= burn_hours && w.remaining - evenNeed >= burn_margin) mode = 'burn';
+    else if (evenNeed > 0 && w.remaining / evenNeed < save_ratio) mode = 'save';
+  }
+  if (blocked) mode = 'blocked';
+  const advice = { burn: '快重置且剩得多：升档、优先派、可用 --agent both 交叉评审，把原本 Claude 自己做的非视觉活也派过去',
+    normal: '按匀速使用', save: '剩得少且离重置远：降档、优先派给另一方，小活 Claude 自己做', blocked: '低于下限：除非能力上非它不可，否则不派' }[mode];
+  return { mode, blocked, slack: Number.isFinite(slack) ? +slack.toFixed(1) : 0, note: notes.join('；'), advice };
+}
+
+const MODE_RANK = { burn: 3, normal: 2, save: 1, blocked: 0 };
+function shiftTier(tier, d) { return TIERS[Math.min(TIERS.length - 1, Math.max(0, TIERS.indexOf(tier) + d))]; }
+
+// ---------- 路由 ----------
+async function route({ agent, tier, kind, needs, quotasOverride }) {
+  const reasons = [];
+  const quotas = quotasOverride || { codex: assess(codexQuota()), gemini: assess(await geminiQuota()) };
+  let candidates = agent === 'auto' ? (ROUTES.affinity[kind] || ['codex', 'gemini']) : [agent];
+  // 能力约束优先于额度：改文件只能 Codex，音视频只能 Gemini，不跨通道硬塞
+  const forced = needs.write ? 'codex' : needs.media ? 'gemini' : null;
+  let chosen;
+  if (agent !== 'auto') chosen = agent;
+  else if (forced) {
+    chosen = forced;
+    reasons.push(needs.write ? '需要改文件，只有 Codex 通道可写' : '带音视频，只有 Gemini 通道支持');
+  } else {
+    let open = candidates.filter((a) => !quotas[a].blocked);
+    for (const a of candidates) if (quotas[a].blocked) reasons.push(`${a} 额度低于下限，跳过`);
+    if (open.length === 0) {
+      const other = ['codex', 'gemini'].find((a) => !candidates.includes(a) && !quotas[a].blocked);
+      if (!other) throw new Error('两边额度都低于下限，这个任务由 Claude 自己做：' + JSON.stringify(quotas));
+      reasons.push(`${candidates.join('/')} 额度见底，改派 ${other}`);
+      open = [other];
+    }
+    // 先比状态（burn > normal > save），同状态再看谁明显更闲，否则按亲和度顺序
+    chosen = open[0];
+    for (const a of open.slice(1)) {
+      const dr = MODE_RANK[quotas[a].mode] - MODE_RANK[quotas[chosen].mode];
+      if (dr > 0 || (dr === 0 && quotas[a].slack - quotas[chosen].slack > ROUTES.quota.pace_slack)) chosen = a;
+    }
+    if (chosen !== open[0]) reasons.push(`${open[0]}（${quotas[open[0]].mode}）让给 ${chosen}（${quotas[chosen].mode}，更有余量）`);
+  }
+  const q = quotas[chosen];
+  let tierUsed = tier;
+  if (agent === 'auto') {
+    if (q.mode === 'burn') tierUsed = shiftTier(tier, +1);
+    else if (q.mode === 'save' || q.mode === 'blocked') tierUsed = shiftTier(tier, -1);
+    if (tierUsed !== tier) reasons.push(`${chosen} 处于 ${q.mode}，档位 ${tier}→${tierUsed}`);
+  }
+  if (q.blocked) reasons.push(`注意：${chosen} 额度低于下限（${q.note}），${agent === 'auto' ? '因能力限制' : '按指定'}仍派给它`);
+  return { agent: chosen, tier: tierUsed, reasons, quotas };
+}
+
+// 用假数据检查四种情形：node delegate.mjs selftest
+function selftest() {
+  const H = 3600e3, W = 7 * 864e5, now = Date.now();
+  const mk = (remaining, hoursLeft) => ({ known: true, windows: [{ window: 'week', remaining, resets_at: now + hoursLeft * H, length_ms: W }] });
+  const cases = { '快重置·剩很多(70%,12h)': mk(70, 12), '快重置·剩很少(10%,12h)': mk(10, 12),
+    '离重置远·剩很多(90%,140h)': mk(90, 140), '离重置远·剩很少(20%,140h)': mk(20, 140), '中途·匀速(50%,84h)': mk(50, 84), '见底(5%,100h)': mk(5, 100) };
+  const out = {};
+  for (const [k, v] of Object.entries(cases)) { const a = assess(v); out[k] = `${a.mode} slack=${a.slack}`; }
+  return out;
+}
+async function selftestRoutes() {
+  const H = 3600e3, W = 7 * 864e5, now = Date.now();
+  const mk = (remaining, hoursLeft) => assess({ known: true, windows: [{ window: 'week', remaining, resets_at: now + hoursLeft * H, length_ms: W }] });
+  const sc = [
+    ['评审：Codex 省着、Gemini 快过期', { codex: mk(20, 140), gemini: mk(70, 12) }, { kind: 'review', tier: 'standard', needs: {} }],
+    ['写代码：Codex 快过期', { codex: mk(70, 12), gemini: mk(50, 84) }, { kind: 'code', tier: 'deep', needs: { write: true } }],
+    ['写代码：Codex 省着', { codex: mk(20, 140), gemini: mk(50, 84) }, { kind: 'code', tier: 'hard', needs: { write: true } }],
+    ['调研：Gemini 见底', { codex: mk(50, 84), gemini: mk(5, 100) }, { kind: 'research', tier: 'standard', needs: {} }],
+  ];
+  const out = {};
+  for (const [name, quotasOverride, t] of sc) { const r = await route({ agent: 'auto', ...t, quotasOverride }); out[name] = `${r.agent} ${t.tier}→${r.tier} | ${r.reasons.join('；')}`; }
+  return out;
+}
+
+// ---------- 执行 ----------
+async function runCodex({ model, effort, prompt, cwd, write, timeout, images, textFiles = [] }) {
+  for (const f of textFiles) prompt += `\n\n--- ${path.basename(f)} ---\n` + fs.readFileSync(f, 'utf8');
+  const last = path.join(TMP, `codex-last-${process.pid}-${Date.now()}.txt`);
+  fs.mkdirSync(TMP, { recursive: true });
+  const args = ['exec', '--json', '--skip-git-repo-check', '-m', model,
+    '-c', `model_reasoning_effort="${effort}"`, '-c', 'approval_policy="never"',
+    '-s', write ? 'workspace-write' : 'read-only', '-C', cwd, '-o', last];
+  for (const img of images) args.push('-i', img);
+  args.push('-');
+  const r = await runCodexCli(args, { input: prompt, timeoutMs: timeout * 1000, cwd });
+  const rl = findRateLimits(r.out);
+  if (rl) writeJson(path.join(STATE, 'codex-quota.json'), { at: Date.now(), rate_limits: rl });
+  let response = ''; try { response = fs.readFileSync(last, 'utf8').trim(); fs.unlinkSync(last); } catch { /* 没写出 */ }
+  let usage = null;
+  for (const line of r.out.split(/\r?\n/)) { try { const e = JSON.parse(line); if (e.usage) usage = e.usage; } catch { } }
+  if (r.killed) throw new Error(`Codex 超时（${timeout}s）`);
+  if (r.code !== 0 || !response) throw new Error('Codex 失败: ' + (r.err || r.out).trim().slice(-1500));
+  return { response, usage };
+}
+async function runGemini({ model, prompt, timeout, images, videos, audios, textFiles, reviewVideo }) {
+  fs.mkdirSync(TMP, { recursive: true });
+  const tf = path.join(TMP, `gemini-task-${process.pid}-${Date.now()}.md`);
+  fs.writeFileSync(tf, prompt, 'utf8');
+  const args = ['-B', BRIDGE, 'run', '--model', model, '--task-file', tf, '--timeout', String(timeout)];
+  for (const p of images) args.push('--image', p);
+  for (const p of videos) args.push('--video', p);
+  for (const p of audios) args.push('--audio', p);
+  for (const p of textFiles) args.push('--text-file', p);
+  if (reviewVideo) args.push('--review-video', reviewVideo);
+  const r = await sh(PYTHON, args, { timeoutMs: (timeout + 120) * 1000 * (reviewVideo ? 4 : 1) });
+  try { fs.unlinkSync(tf); } catch { }
+  if (r.killed) throw new Error(`Gemini 超时（${timeout}s）`);
+  if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(-1500));
+  return JSON.parse(r.out);
+}
+
+function parseArgs(argv) {
+  const o = { _: [], image: [], video: [], audio: [], 'text-file': [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith('--')) { o._.push(a); continue; }
+    const k = a.slice(2);
+    if (['write', 'fresh'].includes(k)) { o[k] = true; continue; }
+    const v = argv[++i];
+    if (Array.isArray(o[k])) o[k].push(v); else o[k] = v;
+  }
+  return o;
+}
+
+async function status(fresh) {
+  const [cc, gc] = await Promise.all([codexCatalog(fresh).catch((e) => ({ error: e.message })), geminiCatalog(fresh).catch((e) => ({ error: e.message }))]);
+  const table = {};
+  for (const [agent, cat] of [['codex', cc], ['gemini', gc]]) {
+    table[agent] = {};
+    if (cat.error) { table[agent] = { error: cat.error }; continue; }
+    const ign = cat._ignored; delete cat._ignored;
+    for (const t of TIERS) { try { const m = pickModel(agent, cat, t); table[agent][t] = `${m.model} @ ${m.effort}`; } catch (e) { table[agent][t] = e.message; } }
+    const mapped = new Set([...Object.values(ROUTES[agent].families).flat(), ...(ROUTES[agent].excluded || [])]);
+    table[agent].unmapped_families = Object.keys(cat).filter((f) => !mapped.has(f));
+    if (ign) table[agent].ignored_models = ign;
+    for (const k of Object.keys(ROUTES[agent].kind_role_override || {})) { try { const m = pickModel(agent, cat, 'standard', k); table[agent]['kind:' + k] = `${m.model} @ ${m.effort}`; } catch (e) { table[agent]['kind:' + k] = e.message; } }
+    table[agent].latest = Object.fromEntries(Object.entries(cat).map(([f, v]) => [f, v.model || `gemini-${v.version}-${f}`]));
+  }
+  const cq = codexQuota(), gq = await geminiQuota();
+  return { routes: table, quota: { codex: { ...assess(cq), stale: cq.stale, age_hours: cq.age_hours, plan: cq.plan }, gemini: assess(gq) } };
+}
+
+// Claude 的套餐额度只有桌面版 get_usage 工具读得到；由 Claude 会话把读数存进 state，看板和路由从这里取
+function claudeQuota() {
+  const s = readJson(path.join(STATE, 'claude-quota.json'));
+  if (!s) return { known: false, windows: [] };
+  const windows = (s.windows || []).map((w) => {
+    const week = /week/i.test(w.label);
+    const length_ms = week ? 7 * 864e5 : 5 * 3600e3;
+    let resets_at = Date.parse(w.resetsAt), remaining = 100 - w.percentUsed, reset_since_read = false;
+    if (Number.isFinite(resets_at) && resets_at < Date.now()) { while (resets_at < Date.now()) resets_at += length_ms; remaining = 100; reset_since_read = true; }
+    return { window: week ? 'week' : '5h', label: w.label, remaining, resets_at, length_ms, reset_since_read };
+  });
+  const ageH = (Date.now() - s.at) / 3600e3;
+  return { known: windows.length > 0, plan: s.plan, at: s.at, age_hours: +ageH.toFixed(1), stale: ageH > 1, windows };
+}
+async function quotaAll() {
+  const out = {};
+  const cq = codexQuota(), gq = await geminiQuota(), aq = claudeQuota();
+  for (const [k, q] of [['claude', aq], ['codex', cq], ['gemini', gq]]) out[k] = { ...q, assess: assess(q) };
+  out.gemini.at = readJson(path.join(STATE, 'gemini-quota.json'))?.at;
+  if (cq.known) out.codex.at = Date.now() - cq.age_hours * 3600e3;
+  let runs = [];
+  try { runs = fs.readFileSync(path.join(STATE, 'runs.jsonl'), 'utf8').trim().split(/\r?\n/).slice(-30).map((l) => JSON.parse(l)).reverse(); } catch { }
+  return { now: Date.now(), quota: out, runs };
+}
+async function readStdin() { let s = ''; for await (const c of process.stdin) s += c; return s; }
+
+async function main() {
+  const o = parseArgs(process.argv.slice(2));
+  const cmd = o._[0];
+  if (cmd === 'status') return status(o.fresh);
+  if (cmd === 'quota') return quotaAll();
+  if (cmd === 'claude-save') {
+    // 输入：get_usage 返回的 plan 对象（或整个返回），只存额度字段
+    const j = JSON.parse(o.json || await readStdin());
+    const plan = j.plan && j.plan.windows ? j.plan : j;
+    if (!Array.isArray(plan.windows)) throw new Error('没找到 windows 字段，传 get_usage 的 plan 对象');
+    const rec = { at: Date.now(), plan: plan.plan, windows: plan.windows.map(({ label, percentUsed, resetsAt }) => ({ label, percentUsed, resetsAt })) };
+    writeJson(path.join(STATE, 'claude-quota.json'), rec);
+    return { saved: true, ...rec };
+  }
+  if (cmd === 'selftest') return { assess: selftest(), routes: await selftestRoutes() };
+  if (cmd !== 'run') throw new Error('用法: delegate.mjs status [--fresh] | run --kind K --tier T [--agent auto|codex|gemini|both] (--task "..." | --task-file F) [--cwd D] [--write] ...');
+  const tier = o.tier || 'standard', kind = o.kind || 'code', agentArg = o.agent || 'auto';
+  if ((ROUTES.claude_only || []).includes(kind) && agentArg === 'auto') throw new Error(`kind=${kind} 属于视觉/审美类，由 Claude 亲自完成，不委派。只想让别家做截图复核，用 --kind review --agent gemini --image 截图`);
+  if (!TIERS.includes(tier)) throw new Error('tier 取值: ' + TIERS.join('|'));
+  let prompt = o.task || '';
+  if (o['task-file']) prompt += fs.readFileSync(o['task-file'], 'utf8');
+  if (!prompt.trim()) throw new Error('缺少 --task 或 --task-file');
+  const cwd = path.resolve(o.cwd || process.cwd());
+  const timeout = Number(o.timeout || 900);
+  const agents = agentArg === 'both' ? ['codex', 'gemini'] : [agentArg];
+  const results = await Promise.all(agents.map(async (agent) => {
+    const t0 = Date.now();
+    const needs = { write: !!o.write, media: !!(o.video.length || o.audio.length || o['review-video']) };
+    const r = await route({ agent, tier, kind, needs });
+    const cat = r.agent === 'codex' ? await codexCatalog(o.fresh) : await geminiCatalog(o.fresh);
+    const pick = pickModel(r.agent, cat, r.tier, kind);
+    const receipt = { agent: r.agent, model: pick.model, effort: pick.effort, tier_requested: tier, tier_used: r.tier, kind,
+      routing: r.reasons, quota_before: { [r.agent]: r.quotas[r.agent].note } };
+    try {
+      const out = r.agent === 'codex'
+        ? await runCodex({ model: pick.model, effort: pick.effort, prompt, cwd, write: !!o.write, timeout, images: o.image, textFiles: o['text-file'] })
+        : await runGemini({ model: pick.model, prompt, timeout, images: o.image, videos: o.video, audios: o.audio, textFiles: o['text-file'], reviewVideo: o['review-video'] });
+      Object.assign(receipt, { ok: true, ...out });
+      if (r.agent === 'gemini' && o.write) receipt.note = 'Gemini 通道只读，未改动文件；按回稿由 Claude 落地';
+      if (r.agent === 'gemini' && o.cwd && !o['text-file'].length) receipt.warning = 'Gemini 在隔离空目录运行，看不到 --cwd；需要它读的文件请用 --text-file 传入';
+    } catch (e) { Object.assign(receipt, { ok: false, error: e.message }); }
+    receipt.secs = Math.round((Date.now() - t0) / 1000);
+    fs.appendFileSync(path.join(STATE, 'runs.jsonl'), JSON.stringify({ ts: new Date().toISOString(), agent: receipt.agent, model: receipt.model,
+      effort: receipt.effort, tier: receipt.tier_used, kind, ok: receipt.ok, secs: receipt.secs }) + '\n');
+    return receipt;
+  }));
+  return results.length === 1 ? results[0] : { results };
+}
+
+main().then((r) => { process.stdout.write(JSON.stringify(r, null, 2) + '\n'); if (r.ok === false || (r.results && r.results.some((x) => !x.ok))) process.exitCode = 2; })
+  .catch((e) => { process.stderr.write(String(e.message || e) + '\n'); process.exitCode = 1; });

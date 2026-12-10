@@ -1,0 +1,11 @@
+{
+  "families": {"routine": "hydrogen", "complex": "neon", "second_opinion": "argon"},
+  "levels": {
+    "simple": ["routine", "low"],
+    "standard": ["routine", "high"],
+    "deep": ["routine", "xhigh"],
+    "complex": ["complex", "high"],
+    "exceptional": ["complex", "xhigh"],
+    "argon-review": ["second_opinion", "high"]
+  }
+}

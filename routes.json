@@ -1,0 +1,126 @@
+{
+  "_note": "只写模型家族和角色，不写版本号。delegate.mjs 从 CLI 实时目录里挑同家族最高版本，新版本上架自动切换。Codex 按用户要求只用 sol 和 astra；新家族只在 status 里提示，不会自动启用。",
+  "codex": {
+    "families": {
+      "coding": [
+        "sol"
+      ],
+      "flagship": [
+        "astra"
+      ]
+    },
+    "tiers": {
+      "quick": {
+        "role": "coding",
+        "effort": "low"
+      },
+      "standard": {
+        "role": "coding",
+        "effort": "medium"
+      },
+      "deep": {
+        "role": "coding",
+        "effort": "high"
+      },
+      "hard": {
+        "role": "flagship",
+        "effort": "high"
+      },
+      "max": {
+        "role": "flagship",
+        "effort": "xhigh"
+      }
+    },
+    "excluded": [
+      "terra",
+      "luna"
+    ]
+  },
+  "gemini": {
+    "families": {
+      "routine": [
+        "hydrogen"
+      ],
+      "complex": [
+        "neon"
+      ]
+    },
+    "tiers": {
+      "quick": {
+        "role": "routine",
+        "effort": "low"
+      },
+      "standard": {
+        "role": "routine",
+        "effort": "high"
+      },
+      "deep": {
+        "role": "routine",
+        "effort": "xhigh"
+      },
+      "hard": {
+        "role": "complex",
+        "effort": "high"
+      },
+      "max": {
+        "role": "complex",
+        "effort": "xhigh"
+      }
+    }
+  },
+  "affinity": {
+    "code": [
+      "codex"
+    ],
+    "debug": [
+      "codex"
+    ],
+    "test": [
+      "codex"
+    ],
+    "vision": [
+      "gemini",
+      "codex"
+    ],
+    "review": [
+      "codex",
+      "gemini"
+    ],
+    "research": [
+      "gemini",
+      "codex"
+    ],
+    "write": [
+      "gemini",
+      "codex"
+    ],
+    "translate": [
+      "gemini"
+    ],
+    "media": [
+      "gemini"
+    ],
+    "longdoc": [
+      "gemini"
+    ],
+    "plan": [
+      "codex",
+      "gemini"
+    ]
+  },
+  "quota": {
+    "five_hour_floor": 15,
+    "weekly_floor": 8,
+    "pace_slack": 10,
+    "burn_hours": 36,
+    "burn_margin": 20,
+    "save_ratio": 0.6
+  },
+  "claude_only": [
+    "design",
+    "ui",
+    "visual",
+    "motion",
+    "art"
+  ]
+}

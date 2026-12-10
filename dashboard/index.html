@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>额度看板</title>
+<style>
+  :root {
+    --bg: #f6f4ef; --card: #fffdf9; --ink: #1f1d1a; --ink-2: #5d5951; --ink-3: #8f8a80;
+    --line: #e7e2d8; --track: #ece7dd; --fill: #2b2925;
+    --warn: #c07a12; --bad: #c2412d; --good: #3d7a52;
+    --claude: #c96442; --codex: #10a37f; --gemini: #4f7df3;
+    --shadow: 0 1px 0 rgba(0,0,0,.03), 0 8px 24px -16px rgba(40,30,10,.25);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161513; --card: #1f1e1b; --ink: #f1ede5; --ink-2: #b3ada2; --ink-3: #7d786f;
+      --line: #2e2c28; --track: #2c2a26; --fill: #ebe6dc;
+      --warn: #e0a043; --bad: #e86a55; --good: #6fb487;
+      --shadow: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.5 "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 36px 28px 48px; }
+  header { display: flex; align-items: baseline; gap: 16px; margin-bottom: 26px; }
+  h1 { font-size: 22px; font-weight: 650; letter-spacing: .02em; margin: 0; }
+  .updated { color: var(--ink-3); font-size: 13px; }
+  header button {
+    margin-left: auto; border: 1px solid var(--line); background: var(--card); color: var(--ink-2);
+    border-radius: 8px; padding: 6px 14px; font: inherit; font-size: 13px; cursor: pointer;
+  }
+  header button:hover { color: var(--ink); border-color: var(--ink-3); }
+  header button[disabled] { opacity: .5; cursor: progress; }
+
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 20px 22px 18px; box-shadow: var(--shadow); display: flex; flex-direction: column;
+  }
+  .head { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .name { font-size: 16px; font-weight: 650; }
+  .plan { color: var(--ink-3); font-size: 12px; border: 1px solid var(--line); border-radius: 99px; padding: 0 8px; }
+  .mode { margin-left: auto; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 99px; }
+  .mode.normal { color: var(--ink-2); background: var(--track); }
+  .mode.burn { color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent); }
+  .mode.save { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
+  .mode.blocked { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+
+  .win + .win { margin-top: 18px; padding-top: 16px; border-top: 1px dashed var(--line); }
+  .row { display: flex; align-items: baseline; }
+  .wlabel { color: var(--ink-2); font-size: 13px; }
+  .pct { margin-left: auto; font-size: 30px; font-weight: 650; letter-spacing: -.02em; line-height: 1; }
+  .pct small { font-size: 14px; font-weight: 500; color: var(--ink-3); margin-left: 2px; }
+  .pct.warn { color: var(--warn); } .pct.bad { color: var(--bad); }
+  .meter { position: relative; height: 8px; background: var(--track); border-radius: 99px; margin: 10px 0 8px; }
+  .meter .fill { position: absolute; inset: 0 auto 0 0; border-radius: 99px; background: var(--fill); transition: width .5s; }
+  .meter .fill.warn { background: var(--warn); } .meter .fill.bad { background: var(--bad); }
+  .meter .pace { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink-3); border-radius: 1px; }
+  .sub { display: flex; justify-content: space-between; gap: 8px; color: var(--ink-3); font-size: 12px; }
+  .sub b { color: var(--ink-2); font-weight: 600; }
+  .missing { color: var(--ink-3); font-size: 13px; padding: 6px 0; }
+
+  .foot { margin-top: auto; padding-top: 16px; font-size: 12px; color: var(--ink-3); }
+  .foot .stale { color: var(--warn); }
+  .advice { color: var(--ink-2); margin-bottom: 4px; }
+
+  .legend { margin: 14px 2px 0; color: var(--ink-3); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .legend i { display: inline-block; width: 2px; height: 12px; background: var(--ink-3); }
+
+  section.runs { margin-top: 34px; }
+  .runs-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 10px; }
+  h2 { font-size: 15px; font-weight: 650; margin: 0; }
+  .tally { color: var(--ink-3); font-size: 12px; display: flex; gap: 14px; }
+  .tally span { display: inline-flex; align-items: center; gap: 6px; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 14px; font-size: 13px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--ink-3); font-weight: 500; font-size: 12px; }
+  tr:last-child td { border-bottom: 0; }
+  td.model { color: var(--ink-2); }
+  td.fail { color: var(--bad); }
+  td .dot { display: inline-block; width: 8px; height: 8px; margin-right: 8px; vertical-align: 1px; }
+  .empty { color: var(--ink-3); padding: 18px; text-align: center; }
+  .err { color: var(--bad); margin-bottom: 16px; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>额度看板</h1>
+    <span class="updated" id="updated">读取中…</span>
+    <button id="refresh">刷新</button>
+  </header>
+  <div class="err" id="err" hidden></div>
+  <div class="grid" id="grid"></div>
+  <div class="legend"><i></i>竖线是匀速线：进度条比它长说明比匀速用得省，短说明用得快。</div>
+  <section class="runs">
+    <div class="runs-head"><h2>最近委派</h2><div class="tally" id="tally"></div></div>
+    <div id="runs"></div>
+  </section>
+</div>
+<script>
+const AGENTS = {
+  claude: { name: 'Claude', color: 'var(--claude)' },
+  codex:  { name: 'Codex',  color: 'var(--codex)' },
+  gemini: { name: 'Gemini', color: 'var(--gemini)' },
+};
+const MODE = { burn: '快重置 · 多派', normal: '匀速', save: '偏紧', blocked: '见底' };
+const WIN = { '5h': '5 小时', week: '本周' };
+const FLOOR = { '5h': 15, week: 8 };
+let data = null;
+
+const pad = (n) => String(n).padStart(2, '0');
+function until(ms) {
+  const m = Math.max(0, Math.round(ms / 60000));
+  if (m < 60) return `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h} 小时 ${m % 60} 分`;
+  return `${Math.floor(h / 24)} 天 ${h % 24} 小时`;
+}
+function when(ts) {
+  const d = new Date(ts), now = new Date();
+  const days = Math.round((new Date(d.toDateString()) - new Date(now.toDateString())) / 864e5);
+  const day = days === 0 ? '今天' : days === 1 ? '明天' : days === 2 ? '后天'
+    : `${d.getMonth() + 1}/${d.getDate()} 周${'日一二三四五六'[d.getDay()]}`;
+  return `${day} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function ago(ts) {
+  if (!ts) return '未知';
+  const m = Math.round((Date.now() - ts) / 60000);
+  if (m < 1) return '刚刚';
+  if (m < 60) return `${m} 分钟前`;
+  if (m < 48 * 60) return `${Math.floor(m / 60)} 小时前`;
+  return `${Math.floor(m / 1440)} 天前`;
+}
+const level = (w) => w.remaining < FLOOR[w.window] ? 'bad' : w.remaining < 30 ? 'warn' : '';
+
+function winHTML(w) {
+  const left = Math.max(0, w.resets_at - Date.now());
+  const pace = w.length_ms ? Math.min(100, (left / w.length_ms) * 100) : null;
+  const lv = level(w);
+  return `<div class="win">
+    <div class="row"><span class="wlabel">${WIN[w.window] || w.window}</span>
+      <span class="pct ${lv}">${Math.round(w.remaining)}<small>%</small></span></div>
+    <div class="meter"><div class="fill ${lv}" style="width:${Math.max(0, Math.min(100, w.remaining))}%"></div>
+      ${pace == null ? '' : `<div class="pace" style="left:calc(${pace}% - 1px)" title="匀速线"></div>`}</div>
+    <div class="sub"><span><b>${until(left)}</b>后重置</span><span>${when(w.resets_at)}${w.reset_since_read ? ' · 已重置，按满额估' : ''}</span></div>
+  </div>`;
+}
+
+function cardHTML(key, q) {
+  const a = AGENTS[key];
+  const order = ['5h', 'week'];
+  const wins = [...(q.windows || [])].sort((x, y) => order.indexOf(x.window) - order.indexOf(y.window));
+  let body = wins.map(winHTML).join('');
+  if (key === 'codex' && q.known && !wins.some((w) => w.window === '5h'))
+    body = `<div class="win"><div class="missing">5 小时：Codex 记录里没有这一项</div></div>` + body;
+  if (!q.known) body = `<div class="missing">${key === 'claude'
+    ? '还没有读数。在任一 Claude 会话里说"刷新额度"即可写入。'
+    : '读不到额度' + (q.error ? '：' + q.error : '')}</div>`;
+
+  let fresh = `读数：${ago(q.at)}`;
+  if (key === 'claude' && q.known && q.age_hours >= 0.33)
+    fresh = `<span class="stale">读数是 ${ago(q.at)}的</span>；Claude 额度只能由 Claude 会话读取，说"刷新额度"即可更新`;
+  if (key === 'codex' && q.stale) fresh = `<span class="stale">读数是 ${ago(q.at)}的</span>，下次委派 Codex 后会更新`;
+  const m = q.assess?.mode || 'normal';
+  return `<div class="card">
+    <div class="head"><span class="dot" style="background:${a.color}"></span>
+      <span class="name">${a.name}</span>${q.plan ? `<span class="plan">${q.plan}</span>` : ''}
+      <span class="mode ${m}">${MODE[m]}</span></div>
+    ${body}
+    <div class="foot">${key === 'claude' ? '' : `<div class="advice">${q.assess?.advice || ''}</div>`}${fresh}</div>
+  </div>`;
+}
+
+function runsHTML(runs) {
+  const today = new Date().toDateString();
+  const t = { codex: 0, gemini: 0 };
+  runs.forEach((r) => { if (new Date(r.ts).toDateString() === today && r.agent in t) t[r.agent]++; });
+  document.getElementById('tally').innerHTML = Object.entries(t)
+    .map(([k, n]) => `<span><span class="dot" style="background:${AGENTS[k].color};width:8px;height:8px"></span>今天 ${AGENTS[k].name} ${n} 次</span>`).join('');
+  if (!runs.length) return `<div class="empty">还没有委派记录</div>`;
+  return `<table><thead><tr><th>时间</th><th>派给</th><th>模型</th><th>种类 / 档位</th><th>用时</th><th>结果</th></tr></thead><tbody>
+    ${runs.slice(0, 12).map((r) => `<tr>
+      <td>${when(Date.parse(r.ts))}</td>
+      <td><span class="dot" style="background:${AGENTS[r.agent]?.color || 'var(--ink-3)'}"></span>${AGENTS[r.agent]?.name || r.agent}</td>
+      <td class="model">${r.model || ''} @ ${r.effort || ''}</td>
+      <td>${r.kind || ''} / ${r.tier || ''}</td>
+      <td>${r.secs >= 60 ? Math.floor(r.secs / 60) + ' 分 ' + (r.secs % 60) + ' 秒' : r.secs + ' 秒'}</td>
+      <td class="${r.ok ? '' : 'fail'}">${r.ok ? '完成' : '失败'}</td></tr>`).join('')}
+  </tbody></table>`;
+}
+
+function render() {
+  if (!data) return;
+  document.getElementById('grid').innerHTML = ['claude', 'codex', 'gemini'].map((k) => cardHTML(k, data.quota[k] || {})).join('');
+  document.getElementById('runs').innerHTML = runsHTML(data.runs || []);
+  document.getElementById('updated').textContent = `更新于 ${ago(data.now)}`;
+}
+
+async function load(force) {
+  const btn = document.getElementById('refresh'), err = document.getElementById('err');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/quota' + (force ? '?force' : ''));
+    const j = await r.json();
+    if (j.error) throw new Error(j.error);
+    data = j; err.hidden = true; render();
+  } catch (e) { err.textContent = '读取失败：' + e.message; err.hidden = false; }
+  btn.disabled = false;
+}
+document.getElementById('refresh').onclick = () => load(true);
+load();
+setInterval(load, 60e3);      // 每分钟重新取数
+setInterval(render, 20e3);    // 倒计时走字
+</script>
+</body>
+</html>

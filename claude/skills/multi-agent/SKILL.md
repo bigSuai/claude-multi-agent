@@ -1,0 +1,93 @@
+---
+name: multi-agent
+description: Claude 主控、按任务自动委派给 Codex CLI（GPT，ChatGPT Pro 额度）和 Antigravity CLI（Gemini Pro 额度）。用于：写/改/调试代码、跑测试、代码评审、长材料或多材料阅读、翻译摘要、成稿、图片/视频/音频理解、独立复核与第二意见，以及用户说"委派/派给 codex/让 gemini 看看/多智能体/交叉复核/刷新额度/额度看板"时。模型和思考档位由路由脚本按任务难度与两边剩余额度自动选，始终用各家族最新版本。
+---
+
+# 多智能体委派
+
+`<MA_HOME>` 是本仓库克隆到的目录，安装时请替换成实际路径。
+
+入口（单一）：
+
+```
+node "<MA_HOME>\delegate.mjs" run --kind <种类> --tier <档位> [--agent auto|codex|gemini|both] (--task "…" | --task-file F) [--cwd 项目目录] [--write] [--image P] [--video P] [--audio P] [--text-file P] [--review-video P] [--timeout 秒]
+node "<MA_HOME>\delegate.mjs" status [--fresh]
+```
+
+回执是 JSON：`agent / model / effort / tier_used / routing / ok / response / usage`。长任务（deep 以上或 --write）用 Bash `run_in_background` 跑，等通知再读结果。
+
+## 什么时候派、派给谁
+
+Claude 自己处理：和用户对话、拆任务、需要本会话上下文的小改动、最终核对与交付，以及**一切视觉/审美类制作**（见下节）。下面这些优先派出去，省 Claude 额度、用上各家所长：
+
+| kind | 默认去向 | 说明 |
+|---|---|---|
+| code / debug / test | Codex | 在 `--cwd` 里真改文件要加 `--write`（workspace-write 沙箱）；不加则只读 |
+| review | Codex 或 Gemini | 谁写的就让另一家评；重要改动用 `--agent both` 交叉评审 |
+| plan | Codex/Gemini | 架构/方案草案，Claude 定稿 |
+| research / longdoc / write / translate | Gemini | 长上下文、多材料对照、成稿、翻译摘要 |
+| media | Gemini | 视频/音频理解、审片（`--review-video`） |
+| vision | Gemini 或 Codex(sol) | 截图、图片内容识别（只是"看懂"，不是做设计） |
+
+`--agent auto`（默认）按上表亲和度选，再看额度：首选方消耗明显快于匀速、另一方更闲时换过去；首选方 5 小时或周额度低于下限时改派；用得偏快时自动降一档。指定 `--agent codex|gemini` 则强制，额度低只提示。
+
+能力约束优先于额度：带 `--write` 一律走 Codex，带音视频（`--video/--audio/--review-video`）一律走 Gemini，不会因为额度跨通道硬塞。
+
+Gemini 通道是只读的（agy plan 模式），在隔离的空目录里运行，看不到 `--cwd`：要它读的代码或文档必须用 `--text-file` 逐个传入。它交回文本，Claude 落地。需要直接改代码的活给 Codex（Codex 能读 `--cwd` 整个项目，`--text-file` 也会内联进简报）。
+
+## 视频和音频：先下载到本地，再派给 Gemini
+
+Gemini 只能读本地文件（MP4/WAV）。网上的视频先用 yt-dlp 之类下载到 scratchpad，再用 `--video` 或 `--review-video` 派给 Gemini（需要逐帧核对动作、口型、卡点时用 `--review-video`）。不要用浏览器播放、每隔几秒截图的方式自己看，那样太粗也费 Claude 额度。下载失败（要 cookie、被拦）时，先把原因和需要用户做的事告诉用户，问是否改用截图兜底，不要悄悄换成截图。
+
+## 视觉/审美类由 Claude 亲自做
+
+用户认定 Claude 审美更好。界面与页面的视觉设计、CSS/布局/配色/字体/间距、动效与 Motion Graphics、海报封面、PPT 版式、数据可视化的样式、SVG/插画、生图提示词与画面构图，都由 Claude 自己写，不派出去（`--kind design|ui|visual|motion|art` 会被脚本拒绝）。
+
+同一项目里可以拆开：Claude 负责组件外观和交互手感；后端、数据接口、构建配置、测试、性能等"不影响长相"的部分照常派给 Codex，简报里写明"不要改样式文件/类名/设计令牌"。做完后可让 Gemini 看截图或录屏做第二眼复核（`--kind review --agent gemini --image 截图`），意见由 Claude 取舍。
+
+## 档位（Claude 按难度选，不写死模型名）
+
+| tier | 用于 | Codex | Gemini |
+|---|---|---|---|
+| quick | 机械抽取、格式转换、简单问答 | sol low | hydrogen low |
+| standard | 常规实现、摘要、普通改稿 | sol medium | hydrogen high |
+| deep | 多文件改动、难调试、细致评审 | sol high | hydrogen xhigh |
+| hard | 跨模块设计、疑难 bug、多约束方案 | astra high | neon high |
+| max | 最难且高影响、难回退 | astra xhigh | neon xhigh |
+
+家族→版本由脚本每小时从 `codex debug models` 和 `agy models` 实时解析，取同家族最高版本（GPT 6.2→6.5→7 自动跟上，即将下线的隐藏型号不选）。Codex 按用户要求只用 sol 和 astra（terra、luna 列在 routes.json 的 excluded 里不用）。`status` 里出现 `unmapped_families` 说明上了新家族，按其定位改 `<MA_HOME>\routes.json` 的 families。
+
+## 额度均衡原则
+
+- 开工前不必每次看 status；`run` 自带额度判断。会话开头接到较大任务、批量派活前、或用户问额度时跑一次 `status`，按每家的 `mode` 调整自己的派活力度。
+- 脚本按周额度给每家一个状态（阈值在 routes.json 的 quota 里）：
+
+| mode | 条件 | 脚本自动做 | Claude 额外做 |
+|---|---|---|---|
+| burn | 离重置 ≤36 小时，且剩余比匀速所需多 20 个点以上 | 升一档；同类任务优先派它 | 把原本自己做的非视觉活（评审、写测试、查资料、方案对比）也派过去；重要改动用 `--agent both` 交叉评审 |
+| normal | 其他情况 | 照常 | 照常 |
+| save | 剩余不到匀速所需的 60% | 降一档；能换人就换给另一家 | 小活自己做，别派 |
+| blocked | 周额度 <8% 或 5 小时额度 <15% | 跳过它；要改文件或处理音视频这种非它不可的活仍会派，但降一档 | 能自己做就自己做，并告诉用户 |
+
+- burn 不等于为了花额度而造活：只是把已有的、本来就值得做的工作（复核、测试、第二意见）多派一些。
+- 指定 `--agent` 时脚本不自动升降档，只在 `routing` 里提示状态。
+- `node "<MA_HOME>\delegate.mjs" selftest` 用假数据演示各状态的判定和路由。
+- Codex 额度读数来自它自己的会话记录和每次委派的回执；`stale: true` 表示读数超过 6 小时，参考价值下降。
+
+## 额度看板
+
+- 看板：双击 `<MA_HOME>\dashboard\open-dashboard.cmd`（启动托盘程序，本机 http://127.0.0.1:7788），显示 Claude、Codex、Gemini 的 5 小时和周额度、重置时间、匀速线和最近委派。
+- Codex 和 Gemini 的读数看板自己取。Claude 的套餐额度只有桌面版的 `mcp__ccd_session_mgmt__get_usage` 读得到，所以由 Claude 会话写入：用户说"刷新额度"、跑 `status` 前、或长任务里顺手时，调一次 get_usage，把返回的 plan 对象存进去：
+  `node "<MA_HOME>\delegate.mjs" claude-save --json '<plan 对象 JSON>'`
+  get_usage 报 unavailable 时隔一分钟再试一次，仍不行就如实告诉用户。
+- 看到 Claude 5 小时额度剩得少（低于 30%）时，把能派的活更多派出去，给 Claude 自己留余量。
+
+## 简报要求
+
+每次委派写清：目标、输入（文件路径/材料）、约束（别动哪些文件、风格、语言）、交付格式、验收方式。不放凭据。Codex `--write` 时给准确 `--cwd`，并说明只改哪些路径。
+
+## 收回结果
+
+- 读回执 `ok`；失败时看 `error`，额度或登录问题如实告诉用户，可换另一家重派一次。
+- Codex 改了文件：Claude 用 git diff / 读文件核对，跑测试，再交付。不要只转述它的总结。
+- 交给用户的结论里说明哪部分由谁完成（例："实现：Codex gpt-6.2-sol@high；评审：Gemini neon"）。
