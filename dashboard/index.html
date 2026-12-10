@@ -70,6 +70,8 @@
   .foot { margin-top: auto; padding-top: 16px; font-size: 12px; color: var(--ink-3); }
   .foot .stale { color: var(--warn); }
   .advice { color: var(--ink-2); margin-bottom: 4px; }
+  .sprint { color: var(--ink-2); background: color-mix(in srgb, var(--good) 10%, transparent); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; line-height: 1.6; }
+  .sprint b { color: var(--good); font-weight: 600; }
 
   .legend { margin: 14px 2px 0; color: var(--ink-3); font-size: 12px; display: flex; align-items: center; gap: 6px; }
   .legend i { display: inline-block; width: 2px; height: 12px; background: var(--ink-3); }
@@ -173,10 +175,14 @@ function cardHTML(key, q) {
   return `<div class="card">
     <div class="head"><span class="dot" style="background:${a.color}"></span>
       <span class="name">${a.name}</span>${q.plan ? `<span class="plan">${q.plan}</span>` : ''}
-      <span class="mode ${m}">${MODE[m]}</span></div>
+      <span class="mode ${m}">${q.assess?.deadline && m === 'burn' ? '冲刺' : MODE[m]}</span></div>
     ${body}
-    <div class="foot">${key === 'claude' ? '' : `<div class="advice">${q.assess?.advice || ''}</div>`}${fresh}</div>
+    <div class="foot">${q.assess?.deadline ? deadlineHTML(q.assess.deadline) : ''}${key === 'claude' || q.assess?.deadline ? '' : `<div class="advice">${q.assess?.advice || ''}</div>`}${fresh}</div>
   </div>`;
+}
+
+function deadlineHTML(d) {
+  return `<div class="sprint"><b>冲刺：${when(d.until)} 前用完</b><br>${d.reason}。还剩 ${Math.round(d.remaining)}%，离截止 ${until(d.until - Date.now())}，平均每小时要用掉 ${d.per_hour}%。</div>`;
 }
 
 function runsHTML(runs) {

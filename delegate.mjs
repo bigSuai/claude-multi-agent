@@ -210,9 +210,17 @@ async function geminiQuotaRaw() {
 //   save   离重置还早但剩得少 → 降一档、能换人就换人
 //   blocked 低于下限 → 只在能力上非它不可时才派
 // slack = 已过时间比例 − 已用比例，用于同状态下比较谁更闲
-function assess(q) {
+// 冲刺期限（routes.json 的 deadlines）：比如重置卡快过期，要在某个时间点前把本周额度用完。
+// 期限内该家强制 burn、不受周下限拦截（就是要用光），5 小时下限照旧防撞墙；过了期限自动失效。
+function activeDeadline(agent) {
+  if (!agent) return null;
+  const now = Date.now();
+  return (ROUTES.deadlines || []).find((d) => d.agent === agent && Date.parse(d.until) > now && (!d.from || Date.parse(d.from) <= now)) || null;
+}
+function assess(q, agent) {
   const { five_hour_floor, weekly_floor, burn_hours, burn_margin, save_ratio } = ROUTES.quota;
-  if (!q.known) return { mode: 'normal', blocked: false, slack: 0, note: '额度未知，按中性处理' };
+  const dl = activeDeadline(agent);
+  if (!q.known) return dl ? { mode: 'burn', blocked: false, slack: 0, note: '额度未知；冲刺期内按 burn 处理', deadline: { until: Date.parse(dl.until), reason: dl.reason } } : { mode: 'normal', blocked: false, slack: 0, note: '额度未知，按中性处理' };
   let slack = Infinity, blocked = false, mode = 'normal'; const notes = [];
   const main = q.windows.find((w) => w.window === 'week') || q.windows[0];
   for (const w of q.windows) {
@@ -220,7 +228,7 @@ function assess(q) {
     const leftFrac = w.length_ms ? Math.min(1, left / w.length_ms) : 0.5;
     const s = (1 - leftFrac) * 100 - (100 - w.remaining);
     const floor = w.window === '5h' ? five_hour_floor : weekly_floor;
-    if (w.remaining < floor) { blocked = true; notes.push(`${w.window} 只剩 ${w.remaining}%，低于下限`); }
+    if (w.remaining < floor && !(dl && w.window === 'week')) { blocked = true; notes.push(`${w.window} 只剩 ${w.remaining}%，低于下限`); }
     notes.push(`${w.window} 剩 ${w.remaining}%，${(left / 3600e3).toFixed(1)}h 后重置`);
     if (w !== main) continue; // 均衡只看主窗口（周），5h 只用来防撞墙
     slack = s;
@@ -228,10 +236,20 @@ function assess(q) {
     if (left / 3600e3 <= burn_hours && w.remaining - evenNeed >= burn_margin) mode = 'burn';
     else if (evenNeed > 0 && w.remaining / evenNeed < save_ratio) mode = 'save';
   }
+  let deadline;
+  if (dl) {
+    const until = Date.parse(dl.until), hours = Math.max(0.1, (until - Date.now()) / 3600e3);
+    const left = main ? main.remaining : null;
+    deadline = { until, reason: dl.reason, hours: +hours.toFixed(1), remaining: left, per_hour: left == null ? null : +(left / hours).toFixed(2) };
+    mode = 'burn';
+    notes.push(`冲刺：${hours.toFixed(1)}h 内要用掉剩下的 ${left}%（平均每小时 ${deadline.per_hour}%）`);
+  }
   if (blocked) mode = 'blocked';
   const advice = { burn: '快重置且剩得多：升档、优先派、可用 --agent both 交叉评审，把原本 Claude 自己做的非视觉活也派过去',
     normal: '按匀速使用', save: '剩得少且离重置远：降档、优先派给另一方，小活 Claude 自己做', blocked: '低于下限：除非能力上非它不可，否则不派' }[mode];
-  return { mode, blocked, slack: Number.isFinite(slack) ? +slack.toFixed(1) : 0, note: notes.join('；'), advice };
+  const out = { mode, blocked, slack: Number.isFinite(slack) ? +slack.toFixed(1) : 0, note: notes.join('；'), advice: dl && !blocked ? `冲刺期（${dl.reason}）：能派它的都派它，升档，评审用 --agent both，Claude 自己做的非视觉活也尽量派过去` : advice };
+  if (deadline) out.deadline = deadline;
+  return out;
 }
 
 const MODE_RANK = { burn: 3, normal: 2, save: 1, blocked: 0 };
@@ -240,8 +258,13 @@ function shiftTier(tier, d) { return TIERS[Math.min(TIERS.length - 1, Math.max(0
 // ---------- 路由 ----------
 async function route({ agent, tier, kind, needs, quotasOverride }) {
   const reasons = [];
-  const quotas = quotasOverride || { codex: assess(codexQuota()), gemini: assess(await geminiQuota()) };
-  let candidates = agent === 'auto' ? (ROUTES.affinity[kind] || ['codex', 'gemini']) : [agent];
+  const quotas = quotasOverride || { codex: assess(codexQuota(), 'codex'), gemini: assess(await geminiQuota(), 'gemini') };
+  let candidates = agent === 'auto' ? [...(ROUTES.affinity[kind] || ['codex', 'gemini'])] : [agent];
+  // 冲刺中的一家：亲和度里没有它的种类（翻译、长文档等）也把它加进候选，排在最前
+  if (agent === 'auto') for (const a of ['codex', 'gemini']) if (quotas[a].deadline && !quotas[a].blocked) {
+    if (!candidates.includes(a)) reasons.push(`${a} 冲刺期，加入候选`);
+    candidates = [a, ...candidates.filter((x) => x !== a)];
+  }
   // 能力约束优先于额度：改文件只能 Codex，音视频只能 Gemini，不跨通道硬塞
   const forced = needs.write ? 'codex' : needs.media ? 'gemini' : null;
   let chosen;
@@ -366,7 +389,7 @@ async function status(fresh) {
     table[agent].latest = Object.fromEntries(Object.entries(cat).map(([f, v]) => [f, v.model || `gemini-${v.version}-${f}`]));
   }
   const cq = codexQuota(), gq = await geminiQuota();
-  return { routes: table, quota: { codex: { ...assess(cq), stale: cq.stale, age_hours: cq.age_hours, plan: cq.plan }, gemini: assess(gq) } };
+  return { routes: table, quota: { codex: { ...assess(cq, 'codex'), stale: cq.stale, age_hours: cq.age_hours, plan: cq.plan }, gemini: assess(gq, 'gemini') } };
 }
 
 // Claude 的套餐额度只有桌面版 get_usage 工具读得到；由 Claude 会话把读数存进 state，看板和路由从这里取
@@ -386,7 +409,7 @@ function claudeQuota() {
 async function quotaAll() {
   const out = {};
   const cq = codexQuota(), gq = await geminiQuota(), aq = claudeQuota();
-  for (const [k, q] of [['claude', aq], ['codex', cq], ['gemini', gq]]) out[k] = { ...q, assess: assess(q) };
+  for (const [k, q] of [['claude', aq], ['codex', cq], ['gemini', gq]]) out[k] = { ...q, assess: assess(q, k) };
   out.gemini.at = readJson(path.join(STATE, 'gemini-quota.json'))?.at;
   if (cq.known) out.codex.at = Date.now() - cq.age_hours * 3600e3;
   let runs = [];
