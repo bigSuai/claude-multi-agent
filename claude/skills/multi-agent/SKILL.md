@@ -51,9 +51,11 @@ Gemini 只能读本地文件（MP4/WAV）。网上的视频先用 yt-dlp 之类�
 |---|---|---|---|
 | quick | 机械抽取、格式转换、简单问答 | sol low | hydrogen low |
 | standard | 常规实现、摘要、普通改稿 | sol medium | hydrogen high |
-| deep | 多文件改动、难调试、细致评审 | sol high | hydrogen xhigh |
+| deep | 多文件改动、难调试、细致评审 | sol xhigh | hydrogen xhigh |
 | hard | 跨模块设计、疑难 bug、多约束方案 | astra high | neon high |
 | max | 最难且高影响、难回退 | astra xhigh | neon xhigh |
+
+选档依据（2026-12 公开评测）：Sol 从 high 升到 xhigh 有提升、成本只多约 18%；Sol max 不比 xhigh 强，不用。Astra high 仍强于 Sol xhigh/max。Astra 单价是 Sol 的 4 倍，同题实测约多耗 2.8 倍额度，只给真正难的活。Astra max 相对 xhigh 几乎无提升，最高只到 xhigh。
 
 家族→版本由脚本每小时从 `codex debug models` 和 `agy models` 实时解析，取同家族最高版本（GPT 6.2→6.5→7 自动跟上，即将下线的隐藏型号不选）。Codex 按用户要求只用 sol 和 astra（terra、luna 列在 routes.json 的 excluded 里不用）。`status` 里出现 `unmapped_families` 说明上了新家族，按其定位改 `<MA_HOME>\routes.json` 的 families。
 
@@ -70,6 +72,7 @@ Gemini 只能读本地文件（MP4/WAV）。网上的视频先用 yt-dlp 之类�
 | blocked | 周额度 <8% 或 5 小时额度 <15% | 跳过它；要改文件或处理音视频这种非它不可的活仍会派，但降一档 | 能自己做就自己做，并告诉用户 |
 
 - **冲刺期限**：`routes.json` 的 `deadlines` 里可以给某家设一个截止时间（例如重置卡快过期，要在那之前用完本周额度）。期限内脚本把它强制当 burn：升一档、排到候选第一位，翻译、长文档这类原本不归它的种类也会派给它，周下限不再拦（就是要用光），5 小时下限照旧。`status` / 看板里会显示"冲刺"和平均每小时要用掉多少。Claude 在冲刺期要主动多派：评审用 `--agent both`，原本自己做的非视觉活（查资料、写脚本、核对、第二意见）都派过去，档位往高了选。用户说"重置卡用了/用掉了"时，删掉 `deadlines` 里对应那条，否则会接着猛用刚恢复的额度。期限过了自动失效。
+- **Fast 模式**：Codex 处于 burn（含冲刺期）时，脚本自动加 `service_tier="priority"`（Fast，约 2 倍速，额度按 2 倍扣），其他状态用标准速度，不跟随 `~/.codex/config.toml` 的全局设置。burn 时即使用 `--agent codex` 指定也会升一档（save 降档只在 auto 时做）。
 - burn 不等于为了花额度而造活：只是把已有的、本来就值得做的工作（复核、测试、第二意见）多派一些。
 - 指定 `--agent` 时脚本不自动升降档，只在 `routing` 里提示状态。
 - `node "<MA_HOME>\delegate.mjs" selftest` 用假数据演示各状态的判定和路由。

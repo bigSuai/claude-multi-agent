@@ -291,7 +291,8 @@ async function route({ agent, tier, kind, needs, quotasOverride }) {
   }
   const q = quotas[chosen];
   let tierUsed = tier;
-  if (agent === 'auto') {
+  // 指定了 agent 时只做 burn 升档（不浪费快作废的额度），不做 save 降档（尊重指定）
+  if (agent === 'auto' || q.mode === 'burn') {
     if (q.mode === 'burn') tierUsed = shiftTier(tier, +1);
     else if (q.mode === 'save' || q.mode === 'blocked') tierUsed = shiftTier(tier, -1);
     if (tierUsed !== tier) reasons.push(`${chosen} 处于 ${q.mode}，档位 ${tier}→${tierUsed}`);
@@ -325,12 +326,17 @@ async function selftestRoutes() {
 }
 
 // ---------- 执行 ----------
-async function runCodex({ model, effort, prompt, cwd, write, timeout, images, textFiles = [] }) {
+// Codex 速度档：priority = Fast（约 2 倍速、额度消耗更多），default = 标准。按额度状态选，不跟随 ~/.codex/config.toml 的全局设置。
+function codexServiceTier(mode) {
+  const m = (ROUTES.codex.service_tier || { burn: 'priority', normal: 'default', save: 'default', blocked: 'default' });
+  return m[mode] || 'default';
+}
+async function runCodex({ model, effort, prompt, cwd, write, timeout, images, textFiles = [], serviceTier = 'default' }) {
   for (const f of textFiles) prompt += `\n\n--- ${path.basename(f)} ---\n` + fs.readFileSync(f, 'utf8');
   const last = path.join(TMP, `codex-last-${process.pid}-${Date.now()}.txt`);
   fs.mkdirSync(TMP, { recursive: true });
   const args = ['exec', '--json', '--skip-git-repo-check', '-m', model,
-    '-c', `model_reasoning_effort="${effort}"`, '-c', 'approval_policy="never"',
+    '-c', `model_reasoning_effort="${effort}"`, '-c', `service_tier="${serviceTier}"`, '-c', 'approval_policy="never"',
     '-s', write ? 'workspace-write' : 'read-only', '-C', cwd, '-o', last];
   for (const img of images) args.push('-i', img);
   args.push('-');
@@ -449,11 +455,13 @@ async function main() {
     const r = await route({ agent, tier, kind, needs });
     const cat = r.agent === 'codex' ? await codexCatalog(o.fresh) : await geminiCatalog(o.fresh);
     const pick = pickModel(r.agent, cat, r.tier, kind);
-    const receipt = { agent: r.agent, model: pick.model, effort: pick.effort, tier_requested: tier, tier_used: r.tier, kind,
+    const serviceTier = r.agent === 'codex' ? codexServiceTier(r.quotas.codex.mode) : undefined;
+    if (serviceTier === 'priority') r.reasons.push('codex 处于 burn，开 Fast 模式（约 2 倍速，额度消耗更快）');
+    const receipt = { agent: r.agent, model: pick.model, effort: pick.effort, service_tier: serviceTier, tier_requested: tier, tier_used: r.tier, kind,
       routing: r.reasons, quota_before: { [r.agent]: r.quotas[r.agent].note } };
     try {
       const out = r.agent === 'codex'
-        ? await runCodex({ model: pick.model, effort: pick.effort, prompt, cwd, write: !!o.write, timeout, images: o.image, textFiles: o['text-file'] })
+        ? await runCodex({ model: pick.model, effort: pick.effort, prompt, cwd, write: !!o.write, timeout, images: o.image, textFiles: o['text-file'], serviceTier })
         : await runGemini({ model: pick.model, prompt, timeout, images: o.image, videos: o.video, audios: o.audio, textFiles: o['text-file'], reviewVideo: o['review-video'] });
       Object.assign(receipt, { ok: true, ...out });
       if (r.agent === 'gemini' && o.write) receipt.note = 'Gemini 通道只读，未改动文件；按回稿由 Claude 落地';
@@ -461,7 +469,7 @@ async function main() {
     } catch (e) { Object.assign(receipt, { ok: false, error: e.message }); }
     receipt.secs = Math.round((Date.now() - t0) / 1000);
     fs.appendFileSync(path.join(STATE, 'runs.jsonl'), JSON.stringify({ ts: new Date().toISOString(), agent: receipt.agent, model: receipt.model,
-      effort: receipt.effort, tier: receipt.tier_used, kind, ok: receipt.ok, secs: receipt.secs }) + '\n');
+      effort: receipt.effort, ...(serviceTier ? { service_tier: serviceTier } : {}), tier: receipt.tier_used, kind, ok: receipt.ok, secs: receipt.secs }) + '\n');
     return receipt;
   }));
   return results.length === 1 ? results[0] : { results };

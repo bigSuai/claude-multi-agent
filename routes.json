@@ -20,7 +20,7 @@
       },
       "deep": {
         "role": "coding",
-        "effort": "high"
+        "effort": "xhigh"
       },
       "hard": {
         "role": "flagship",
@@ -34,7 +34,15 @@
     "excluded": [
       "terra",
       "luna"
-    ]
+    ],
+    "service_tier": {
+      "_note": "Codex 速度档。priority=Fast（约2倍速、多耗额度），default=标准；flex 在订阅账号上不支持。只在 burn（含冲刺期）开 Fast。",
+      "burn": "priority",
+      "normal": "default",
+      "save": "default",
+      "blocked": "default"
+    },
+    "_tiers_note": "依据 2026-12 公开评测：Sol high→xhigh 编码分有提升（AA 47→50）、每题成本约 +18%；Sol max 不比 xhigh 强却贵约 37%，所以不用。Astra high 仍高于 Sol xhigh/max，难题升到 Astra。Astra 单价是 Sol 的 4 倍，同题实测约多耗 2.8 倍额度；Astra max 相对 xhigh 几乎无提升、成本约 1.9 倍，所以最高只到 xhigh。"
   },
   "gemini": {
     "families": {
