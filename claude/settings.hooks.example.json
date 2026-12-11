@@ -11,6 +11,18 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<MA_HOME>/hooks/delegate-stop.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
