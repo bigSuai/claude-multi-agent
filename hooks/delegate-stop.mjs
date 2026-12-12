@@ -13,11 +13,58 @@ const IGNORE = /^(mcp__ccd_turn__update_plan|ToolSearch|TodoWrite|mcp__ccd_sessi
 const OUTPUT_TOOL = /^(Write|Edit|MultiEdit|NotebookEdit|SendUserFile)$|__(publish_[a-z_]+|push_asset|export)$/;
 const SHELL = /^(Bash|PowerShell)$/;
 const SHELL_WRITE = /\bgit\s+(commit|push)\b|Set-Content|Out-File|Add-Content|\bcp\s|\bmv\s|\bsed\s+-i|>\s*["']?[\w.\/\\:-]+\.(docx|pptx|xlsx|pdf|md|html|json|py|mjs|js|ts|txt)\b/;
-const DELEGATE_CMD = /delegate\.mjs["'\s]+run\b|gemini-delegate[\\/]+invoke\.(mjs|ps1)/;
+// 是否真的委派过，看两样证据，不从命令文本猜：
+// 1) delegate.mjs run 开跑时会往 state/started.jsonl 记一笔（带 Claude 会话 id），本轮开始后有记录就算；
+// 2) 直接调 Gemini 静默入口（invoke.mjs/ps1）的：命令确实以它开头，且工具结果里有它的 JSON 回执（completed_file_reads）。
+const STARTED = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'state', 'started.jsonl');
+function startedSince(session, sinceMs) {
+  let lines; try { lines = readTail(STARTED, 256 * 1024); } catch { return false; }
+  return lines.some((l) => {
+    let r; try { r = JSON.parse(l); } catch { return false; }
+    return Date.parse(r.ts) >= sinceMs && (!session || !r.session || r.session === session);
+  });
+}
+// 按引号切词（带空格的路径算一个词），遇到 ; && || | 换行分段；记下段首是否有 PowerShell 调用符 &
+function segments(command) {
+  const segs = [[]]; let cur = ''; let q = null; let has = false;
+  const flush = () => { if (has) segs[segs.length - 1].push(cur); cur = ''; has = false; };
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (q) { if (ch === q) q = null; else cur += ch; continue; }
+    if (ch === '"' || ch === "'") { q = ch; has = true; continue; }
+    if (/\s/.test(ch) && ch !== '\n') { flush(); continue; }
+    if (ch === '\n' || ch === ';' || ch === '|' || (ch === '&' && command[i + 1] === '&')) {
+      flush(); segs.push([]); if (command[i + 1] === ch) i++; continue;
+    }
+    cur += ch; has = true;
+  }
+  flush();
+  return segs.filter((s) => s.length).map((s) => (s[0] === '&' ? { call: true, t: s.slice(1) } : { call: false, t: s }));
+}
+const base = (t) => String(t || '').replace(/^.*[\\/]/, '').toLowerCase();
+const INVOKE_MJS = /(?:^|[\\/])gemini-delegate[\\/]+invoke\.mjs$/i;
+const INVOKE_PS1 = /(?:^|[\\/])gemini-delegate[\\/]+invoke\.ps1$/i;
+const QUERY_ONLY = /^-{1,2}(models|help|h|\?)$/i;
+function isGeminiInvoke(command) {
+  return segments(command).some(({ call, t }) => {
+    const [exe, ...args] = t; const e = base(exe);
+    let rest = null;
+    if ((e === 'node' || e === 'node.exe') && INVOKE_MJS.test(args[0] || '')) rest = args.slice(1);
+    else if (call && INVOKE_PS1.test(exe || '')) rest = args;
+    else if (/^(powershell|pwsh)(\.exe)?$/.test(e)) {
+      for (let i = 0; i < args.length; i++) {
+        if (/^-(command|c|encodedcommand|ec)$/i.test(args[i])) break;
+        if (/^-file$/i.test(args[i])) { if (INVOKE_PS1.test(args[i + 1] || '')) rest = args.slice(i + 2); break; }
+      }
+    }
+    return !!rest && !rest.some((x) => QUERY_ONLY.test(x));
+  });
+}
+const resultText = (r) => (typeof r === 'string' ? r : Array.isArray(r) ? r.map((x) => x.text || '').join('\n') : '');
 
-function readTail(file) {
+function readTail(file, tailBytes = TAIL_BYTES) {
   const size = fs.statSync(file).size;
-  const start = Math.max(0, size - TAIL_BYTES);
+  const start = Math.max(0, size - tailBytes);
   const fd = fs.openSync(file, 'r');
   try {
     const buf = Buffer.alloc(size - start);
@@ -52,23 +99,24 @@ process.stdin.on('end', () => {
     const raw = decodeStdin(Buffer.concat(chunks)).trim();
     const ev = JSON.parse(raw || '{}');
     if (ev.stop_hook_active || !ev.transcript_path) return;
-    let turn = []; const failed = new Set();
+    let turn = []; const failed = new Set(); const results = new Map(); let turnStart = 0;
     for (const l of readTail(ev.transcript_path)) {
       if (!l) continue;
       let e; try { e = JSON.parse(l); } catch { continue; }
       if (e.isSidechain) continue; // 子代理内部的调用不算主会话的
-      if (isRealUserPrompt(e)) { turn = []; failed.clear(); continue; }
+      if (isRealUserPrompt(e)) { turn = []; failed.clear(); results.clear(); turnStart = Date.parse(e.timestamp) || 0; continue; }
       const c = e.message && e.message.content;
       if (!Array.isArray(c)) continue;
       for (const b of c) {
         if (e.type === 'assistant' && b.type === 'tool_use') turn.push(b);
-        if (e.type === 'user' && b.type === 'tool_result' && b.is_error) failed.add(b.tool_use_id);
+        if (e.type === 'user' && b.type === 'tool_result') { if (b.is_error) failed.add(b.tool_use_id); else results.set(b.tool_use_id, resultText(b.content)); }
       }
     }
     const ok = turn.filter((b) => !failed.has(b.id) && !IGNORE.test(b.name));
     if (ok.length < MIN_TOOLS) return;
     const cmd = (b) => String((b.input || {}).command || '');
-    if (ok.some((b) => SHELL.test(b.name) && DELEGATE_CMD.test(cmd(b)))) return; // 本轮真的执行过委派
+    if (startedSince(ev.session_id, turnStart)) return; // 本轮 delegate.mjs run 真的开跑过
+    if (ok.some((b) => SHELL.test(b.name) && isGeminiInvoke(cmd(b)) && /"completed_file_reads"/.test(results.get(b.id) || ''))) return; // 直接调了 Gemini 入口并拿到回执
     const produced = ok.some((b) => OUTPUT_TOOL.test(b.name) || (SHELL.test(b.name) && SHELL_WRITE.test(cmd(b))));
     if (!produced) return;
     process.stdout.write(JSON.stringify({

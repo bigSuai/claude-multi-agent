@@ -467,6 +467,8 @@ async function main() {
   // persistent 会长时间自己推进，默认给 4 小时上限；其他档位默认 15 分钟
   const timeout = Number(o.timeout || (o.effort === 'persistent' ? 14400 : 900));
   const agents = agentArg === 'both' ? ['codex', 'gemini'] : [agentArg];
+  // Start record: the Stop hook checks it by Claude session id and time instead of guessing from command text
+  try { fs.appendFileSync(path.join(STATE, 'started.jsonl'), JSON.stringify({ ts: new Date().toISOString(), session: process.env.CLAUDE_CODE_SESSION_ID || null, agents, kind, tier }) + '\n'); } catch { }
   const results = await Promise.all(agents.map(async (agent) => {
     const t0 = Date.now();
     const needs = { write: !!o.write, media: !!(o.video.length || o.audio.length || o['review-video']) };
