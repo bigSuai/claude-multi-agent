@@ -510,7 +510,7 @@ async function main() {
   if (o['review-video']) o['review-video'] = path.resolve(o['review-video']);
   for (const p of [...o.image, ...o.video, ...o.audio, ...o['text-file'], ...(o['review-video'] ? [o['review-video']] : [])])
     if (!fs.existsSync(p)) throw new Error('附件不存在: ' + p);
-  const audioWarn = o.audio.filter((p) => !/\.wav$/i.test(p) || fs.statSync(p).size > 8 * 1024 * 1024);
+  const audioWarn = o.audio.filter((p) => !/\.wav$/i.test(p) || fs.statSync(p).size > 20 * 1024 * 1024);
   // Codex 听音频靠自己的 exec 工具读文件：没给 --cwd 时用第一个音频所在目录
   const cwd = path.resolve(o.cwd || (o.audio.length ? path.dirname(o.audio[0]) : process.cwd()));
   // persistent 会长时间自己推进，默认给 4 小时上限；frontend（xhigh/max 写页面）默认 30 分钟；其他默认 15 分钟
@@ -548,9 +548,9 @@ async function main() {
     if (r.agent === 'codex' && o.audio.length) {
       const ok = ROUTES.codex.audio_families || [];
       if (!ok.includes(pick.family)) throw new Error(`Codex 家族 ${pick.family} 未确认支持音频输入（routes.json codex.audio_families: ${ok.join(', ') || '空'}）`);
-      agentPrompt += `\n\n--- 音频文件（请用你原生的听音能力收听：用 exec 工具把文件读成 base64，再以 audio("data:audio/wav;base64,...") 交给自己听；不要运行语音识别、Python、ffmpeg 等转写程序。读不到或听不了就在回复第一行写 AUDIO_UNREADABLE 并说明原因） ---\n` + o.audio.join('\n');
+      agentPrompt += `\n\n--- 音频文件（请用你原生的听音能力收听：用 exec 工具把文件读成 base64，再以 audio("data:audio/wav;base64,...") 交给自己听；整段一次提交即可，听音工具会自动按 30 秒分段，文件大就分块读取 base64 拼接后再一次提交，不要自己切成很多小段反复提交（会多耗几倍额度）；不要运行语音识别、Python、ffmpeg 等转写程序。读不到或听不了就在回复第一行写 AUDIO_UNREADABLE 并说明原因） ---\n` + o.audio.join('\n');
       r.reasons.push('Codex 原生听音频：文件路径写进简报，工作目录 ' + cwd);
-      if (audioWarn.length) r.reasons.push('注意：非 WAV 或超过 8 MB 的音频可能听不全，建议转成 16 kHz 单声道 WAV、一两分钟以内: ' + audioWarn.join(', '));
+      if (audioWarn.length) r.reasons.push('注意：非 WAV 或超过 20 MB 的音频未经实测（16 kHz 单声道 10.5 分钟/19 MB 已测通过），建议转成 16 kHz 单声道 WAV: ' + audioWarn.join(', '));
     }
     const serviceTier = r.agent === 'codex' ? codexServiceTier(r.quotas.codex.mode) : undefined;
     if (serviceTier) r.reasons.push(serviceTier === 'priority' ? 'Codex 开 Fast 模式（约 2 倍速，额度按 2 倍扣）' : `codex 处于 ${r.quotas.codex.mode}，关 Fast，用标准速度`);
