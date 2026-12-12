@@ -64,7 +64,7 @@ process.stdin.on('end', () => {
     fs.writeFileSync(f, JSON.stringify(s));
     const notes = [];
     if (s.count > 0 && s.count % EVERY === 0) {
-      notes.push(`[派活检查] 本会话已连续 ${s.count} 次工具调用没有委派。按全局规则，停下来看一眼接下来的步骤：联网调研/查资料、写独立脚本或工具、调试报错、代码评审、读多张图或长文档、看视频——这些默认用 multi-agent 技能（node "${DELEGATE}" run …，后台跑）派给 Codex 或 Gemini，自己并行做别的。视觉/审美制作、需要本会话细节的小步骤继续自己做。确实没有可派的就继续，不必回复这条。`);
+      notes.push(`[派活检查] 本会话已连续 ${s.count} 次工具调用没有委派。按全局规则，停下来看一眼接下来的步骤：联网调研/查资料、写独立脚本或工具、调试报错、代码评审、读多张图或长文档、看视频听音频、照既定设计写前端页面——这些默认用 multi-agent 技能（node "${DELEGATE}" run …，后台跑）派给 Codex 或 Gemini，自己并行做别的。品牌方向/设计规范/海报等 Claude 主导的设计稿、需要本会话细节的小步骤继续自己做。确实没有可派的就继续，不必回复这条。`);
     }
     const q = claudeRefreshNote(cmd);
     if (q) notes.push(q);

@@ -1,6 +1,6 @@
 ---
 name: multi-agent
-description: Claude 主控、按任务自动委派给 Codex CLI（GPT，ChatGPT Pro 额度）和 Antigravity CLI（Gemini Pro 额度）。用于：写/改/调试代码、跑测试、代码评审、长材料或多材料阅读、翻译摘要、成稿、图片/视频/音频理解、独立复核与第二意见（交付成稿、剧本、报告、方案、较大代码改动前默认复核一轮），以及用户说"委派/派给 codex/让 gemini 看看/多智能体/交叉复核/刷新额度/额度看板"时。模型和思考档位由路由脚本按任务难度与两边剩余额度自动选，始终用各家族最新版本。
+description: Claude 主控、按任务自动委派给 Codex CLI（GPT，ChatGPT Pro 额度）和 Antigravity CLI（Gemini Pro 额度）。用于：写/改/调试代码、照既定设计写前端页面和动效、跑测试、代码评审、长材料或多材料阅读、翻译摘要、成稿、图片/视频/音频理解、独立复核与第二意见（交付成稿、剧本、报告、方案、较大代码改动前默认复核一轮），以及用户说"委派/派给 codex/让 gemini 看看/多智能体/交叉复核/刷新额度/额度看板"时。模型和思考档位由路由脚本按任务难度与两边剩余额度自动选，始终用各家族最新版本。
 ---
 
 # 多智能体委派
@@ -18,32 +18,39 @@ node "<MA_HOME>\delegate.mjs" status [--fresh]
 
 ## 什么时候派、派给谁
 
-Claude 自己处理：和用户对话、拆任务、需要本会话上下文的小改动、最终核对与交付，以及**一切视觉/审美类制作**（见下节）。下面这些优先派出去，省 Claude 额度、用上各家所长：
+Claude 自己处理：和用户对话、拆任务、需要本会话上下文的小改动、最终核对与交付，以及**品牌方向、设计规范和最终截图验收**（见下文"前端与视觉分工"）。下面这些优先派出去，省 Claude 额度、用上各家所长：
 
 | kind | 默认去向 | 说明 |
 |---|---|---|
 | code / debug / test | Codex | 在 `--cwd` 里真改文件要加 `--write`（workspace-write 沙箱）；不加则只读 |
+| frontend（别名 ui、motion） | Codex（Astra） | 照既定设计写页面、组件、复杂动效/3D/交互；最低 hard 档（xhigh），重要页面 `--tier max`；默认超时 30 分钟 |
+| design / visual / art | Claude 主导 | `--agent auto` 会被拒绝；要出备选稿用 `--agent codex`（Astra）、`gemini` 或 `both` |
 | review | Codex 或 Gemini | 谁写的就让另一家评；重要改动用 `--agent both` 交叉评审 |
 | plan | Codex/Gemini | 架构/方案草案，Claude 定稿 |
 | research / longdoc / write / translate | Gemini | 长上下文、多材料对照、成稿、翻译摘要 |
-| media | Gemini | 视频/音频理解、审片（`--review-video`） |
-| vision | Gemini 或 Codex(sol) | 截图、图片内容识别（只是"看懂"，不是做设计） |
+| media | 视频 Gemini；纯音频 Gemini 或 Codex | 视频和审片（`--video`、`--review-video`）只走 Gemini；纯音频（`--audio`）两家都能听，按额度选，`--agent both` 可做第二通道 |
+| vision | Gemini 或 Codex | 截图、图片内容识别（只是"看懂"，不是做设计） |
 
 `--agent auto`（默认）按上表亲和度选，再看额度：首选方消耗明显快于匀速、另一方更闲时换过去；首选方 5 小时或周额度低于下限时改派；用得偏快时自动降一档。指定 `--agent codex|gemini` 则强制，额度低只提示。
 
-能力约束优先于额度：带 `--write` 一律走 Codex，带音视频（`--video/--audio/--review-video`）一律走 Gemini，不会因为额度跨通道硬塞。
+能力约束优先于额度：带 `--write` 一律走 Codex（`--agent gemini --write` 直接拒绝）；带视频（`--video/--review-video`）一律走 Gemini：指定 `--agent codex` 或同时加 `--write` 会被拒绝，`--agent both` 自动收敛为 Gemini 单路（Codex 没有视频输入）；纯音频不强制，两家都行。`--agent both` 时脚本先把两路的路由、模型、档位都检查完，任何一路不合法就整体拒绝、一路都不启动；附件不存在也直接报错。
 
 Gemini 通道是只读的（agy plan 模式），在隔离的空目录里运行，看不到 `--cwd`：要它读的代码或文档必须用 `--text-file` 逐个传入。它交回文本，Claude 落地。需要直接改代码的活给 Codex（Codex 能读 `--cwd` 整个项目，`--text-file` 也会内联进简报）。
 
-## 视频和音频：先下载到本地，再派给 Gemini
+## 视频和音频：先下载到本地再派
 
 Gemini 只能读本地文件（MP4/WAV）。网上的视频先用 yt-dlp 之类下载到 scratchpad，再用 `--video` 或 `--review-video` 派给 Gemini（需要逐帧核对动作、口型、卡点时用 `--review-video`）。不要用浏览器播放、每隔几秒截图的方式自己看，那样太粗也费 Claude 额度。下载失败（要 cookie、被拦）时，先把原因和需要用户做的事告诉用户，问是否改用截图兜底，不要悄悄换成截图。
 
-## 视觉/审美类由 Claude 亲自做
+纯音频（WAV）也可以派 Codex（6.3 Astra 原生支持音频输入，2026-12-12 实测能逐字听出英文句子）。脚本会把音频的绝对路径写进简报，并在没给 `--cwd` 时把工作目录设为音频所在目录；Codex 用自己的 exec 工具读文件字节、原生收听，不跑语音识别程序；听不到时它会在回复第一行写 AUDIO_UNREADABLE，回执记为失败。只有 `routes.json` 里 `codex.audio_families` 列出的家族（目前只有 astra）能接音频，`--family sol` 之类会被拒绝。建议 16 kHz 单声道、片段一两分钟以内（整段 base64 进上下文，太长会慢甚至失败）。需要台词、语气、环境声的重要结论，用 `--agent both` 两边各听一遍对照。
 
-用户认定 Claude 审美更好。界面与页面的视觉设计、CSS/布局/配色/字体/间距、动效与 Motion Graphics、海报封面、PPT 版式、数据可视化的样式、SVG/插画、生图提示词与画面构图，都由 Claude 自己写，不派出去（`--kind design|ui|visual|motion|art` 会被脚本拒绝）。
+## 前端与视觉分工（2026-12-12 起）
 
-同一项目里可以拆开：Claude 负责组件外观和交互手感；后端、数据接口、构建配置、测试、性能等"不影响长相"的部分照常派给 Codex，简报里写明"不要改样式文件/类名/设计令牌"。做完后可让 Gemini 看截图或录屏做第二眼复核（`--kind review --agent gemini --image 截图`），意见由 Claude 取舍。
+依据：12-12 调研（WebDev Arena 真人投票前端专项 Opus 5.5 第一、截图找缺陷 Opus 明显领先；建站与审美类榜单 6.3 Astra 第一），用户同意改为混合分工，替代原来的"视觉/审美类一律由 Claude 亲自做"。
+
+- **日常前端实现派 Codex**：照既定设计写页面、组件、复杂动效/3D/交互，用 `--kind frontend --write --cwd 项目`（`ui`、`motion` 按 frontend 处理），脚本保证至少 hard（Astra xhigh），`--effort` 也不能压到 xhigh 以下。默认在 Fast 下，Codex 若处于 burn/冲刺会再升到 max；一个简单演示页实测约 10 分钟。简报里给出设计规范：配色/字体/间距令牌、参考截图（`--image`）、要保留的类名和文件。
+- **重要页面双稿比选**：Claude 与 Astra（`--tier max`）各出一版，分别截图，去掉来源标记后比较（可让 Gemini 匿名打分做参考：`--kind review --agent gemini --image A.png --image B.png`），Claude 择优并吸收另一版的长处。
+- **Claude 保留**：品牌方向、设计规范、最终截图验收（截图看缺陷、对齐、响应式，再让 Codex 修）。Codex 在 Windows 沙箱里不能开浏览器，截图和浏览器验证由 Claude 用内置浏览器完成，Codex 回稿末尾的"待浏览器验证"清单逐项过。
+- **海报、PPT 版式、图表样式、生图构图、插画仍由 Claude 主导**：`--kind design|visual|art` 在 auto 下被拒绝；要 Astra 出备选稿加 `--agent codex`，备选只作参考，由 Claude 取舍。
 
 ## 档位（Claude 按难度选，不写死模型名）
 
@@ -68,18 +75,18 @@ Gemini 只能读本地文件（MP4/WAV）。网上的视频先用 yt-dlp 之类�
 
 | mode | 条件 | 脚本自动做 | Claude 额外做 |
 |---|---|---|---|
-| burn | 离重置 ≤36 小时，且剩余比匀速所需多 20 个点以上 | 升一档；同类任务优先派它 | 把原本自己做的非视觉活（评审、写测试、查资料、方案对比）也派过去；重要改动用 `--agent both` 交叉评审 |
+| burn | 离重置 ≤36 小时，且剩余比匀速所需多 20 个点以上 | 升一档；同类任务优先派它 | 把原本自己做的活（评审、写测试、查资料、方案对比）也派过去；重要改动用 `--agent both` 交叉评审 |
 | normal | 其他情况 | 照常 | 照常 |
 | save | 剩余不到匀速所需的 60% | 降一档；能换人就换给另一家 | 小活自己做，别派 |
-| blocked | 周额度 <8% 或 5 小时额度 <15% | 跳过它；要改文件或处理音视频这种非它不可的活仍会派，但降一档 | 能自己做就自己做，并告诉用户 |
+| blocked | 周额度 <8% 或 5 小时额度 <15% | 跳过它；要改文件或处理视频这种非它不可的活仍会派，但降一档 | 能自己做就自己做，并告诉用户 |
 
-- **冲刺期限**：`routes.json` 的 `deadlines` 里可以给某家设一个截止时间（例如重置卡快过期，要在那之前用完本周额度）。期限内脚本把它强制当 burn：升一档、排到候选第一位，翻译、长文档这类原本不归它的种类也会派给它，周下限不再拦（就是要用光），5 小时下限照旧。`status` / 看板里会显示"冲刺"和平均每小时要用掉多少。Claude 在冲刺期要主动多派：评审用 `--agent both`，原本自己做的非视觉活（查资料、写脚本、核对、第二意见）都派过去，档位往高了选。用户说"重置卡用了/用掉了"时，删掉 `deadlines` 里对应那条，否则会接着猛用刚恢复的额度。期限过了自动失效。
+- **冲刺期限**：`routes.json` 的 `deadlines` 里可以给某家设一个截止时间（例如重置卡快过期，要在那之前用完本周额度）。期限内脚本把它强制当 burn：升一档、排到候选第一位，翻译、长文档这类原本不归它的种类也会派给它，周下限不再拦（就是要用光），5 小时下限照旧。`status` / 看板里会显示"冲刺"和平均每小时要用掉多少。Claude 在冲刺期要主动多派：评审用 `--agent both`，原本自己做的活（查资料、写脚本、核对、第二意见）都派过去，档位往高了选。用户说"重置卡用了/用掉了"时，删掉 `deadlines` 里对应那条，否则会接着猛用刚恢复的额度。期限过了自动失效。
 - **Fast 模式**：Codex 默认加 `service_tier="priority"`（Fast，约 2 倍速，额度按 2 倍扣），只有 save（省额度）和 blocked 时关掉用标准速度，不跟随 `~/.codex/config.toml` 的全局设置。burn 时即使用 `--agent codex` 指定也会升一档（save 降档只在 auto 时做）。
 - **新模型**：同家族新版本（如 sol 6.2→6.3、hydrogen 4→5）由脚本每小时读 CLI 目录自动切换，即将下线的版本自动跳过。冒出 routes.json 没写的新家族不会自动启用，钩子会提醒一次（记在 `state/families-seen.json`），由 Claude 告诉用户再决定加进 families 还是 excluded。
 - **手动指定家族**：`--agent gemini --family carbon --tier hard` 这类写法跳过自动选家族，仍用该家族最新版本、思考档位按 tier 取最接近的；可以用 excluded 里的家族。Gemini 4 Carbon 是深度推理/验证型，比 Neon 慢、Pro 额度约耗 3 倍，综合和编码不如 Neon XHigh，所以不进自动路由；跨系统根因调查、复杂架构复核、长材料多层关系核对时手动用它。
 - **Gemini 网络抖动**：遇到 EOF、连接重置、Eligibility check failed、502/503/504 这类瞬时错误自动重试两次（间隔 15s、45s）；失败原因写进 `state/runs.jsonl`。
 - burn 不等于为了花额度而造活：只是把已有的、本来就值得做的工作（复核、测试、第二意见）多派一些。
-- 指定 `--agent` 时脚本不自动升降档，只在 `routing` 里提示状态。
+- 指定 `--agent` 时脚本不做 save 降档，只在 `routing` 里提示状态；burn（含冲刺期）仍会升一档，免得快作废的额度浪费。
 - `node "<MA_HOME>\delegate.mjs" selftest` 用假数据演示各状态的判定和路由。
 - Codex 额度读数来自它自己的会话记录和每次委派的回执；`stale: true` 表示读数超过 6 小时，参考价值下降。
 
@@ -93,7 +100,7 @@ Gemini 只能读本地文件（MP4/WAV）。网上的视频先用 yt-dlp 之类�
 
 ## 交付前复核
 
-重要成果交给用户前（成稿、剧本、长文改稿、报告、方案、较大的代码或配置改动），默认派另一个模型复核一轮：`--kind review`，成稿和长文用 `--text-file` 把原稿、新稿、修改说明传给 Gemini，代码交给 Codex；请它按"阻断 / 改进 / 待证"三类给意见，Claude 逐条核对后再交付。创作类内容由 Claude 写，但复核照样派。纯视觉/审美制作、很小的改动、用户说不用时可以跳过，在回复里一句话说明为什么。
+重要成果交给用户前（成稿、剧本、长文改稿、报告、方案、较大的代码或配置改动），默认派另一个模型复核一轮：`--kind review`，成稿和长文用 `--text-file` 把原稿、新稿、修改说明传给 Gemini，代码交给 Codex；请它按"阻断 / 改进 / 待证"三类给意见，Claude 逐条核对后再交付。创作类内容由 Claude 写，但复核照样派。Claude 主导的设计稿（品牌方向、海报、PPT 版式等，由截图验收把关）、很小的改动、用户说不用时可以跳过，在回复里一句话说明为什么。
 
 `hooks/delegate-stop.mjs` 是 Stop 钩子：一轮里做了 6 次以上成功的工具调用、有文件产出或改动、却一次没委派，收尾时会拦一次提醒（只拦一次，不会死循环）。
 

@@ -33,6 +33,10 @@
       "luna",
       "sol"
     ],
+    "audio_families": [
+      "astra"
+    ],
+    "_audio_note": "已实测能原生听 WAV 的 Codex 家族（2026-12-12，6.3 Astra）。--audio 派给其他家族会被拒绝。",
     "service_tier": {
       "_note": "Codex 速度档。priority=Fast（约2倍速、额度按2倍扣），default=标准；flex 在订阅账号上不支持。默认开 Fast，只有 save（省额度）和 blocked 时关。",
       "burn": "priority",
@@ -82,6 +86,9 @@
     "code": [
       "codex"
     ],
+    "frontend": [
+      "codex"
+    ],
     "debug": [
       "codex"
     ],
@@ -108,7 +115,8 @@
       "gemini"
     ],
     "media": [
-      "gemini"
+      "gemini",
+      "codex"
     ],
     "longdoc": [
       "gemini"
@@ -128,11 +136,18 @@
   },
   "claude_only": [
     "design",
-    "ui",
     "visual",
-    "motion",
     "art"
   ],
   "deadlines": [],
-  "_deadlines_note": "冲刺期限：在某个时间点前用完某家额度（例如重置卡快过期）。示例：[{\"agent\":\"codex\",\"until\":\"2026-12-31T06:00:00+08:00\",\"reason\":\"重置卡月底过期\"}]。期限内该家强制 burn、排第一、不受周下限拦截，过期自动失效。"
+  "_deadlines_note": "冲刺期限：在某个时间点前用完某家额度（例如重置卡快过期）。示例：[{\"agent\":\"codex\",\"until\":\"2026-12-31T06:00:00+08:00\",\"reason\":\"重置卡月底过期\"}]。期限内该家强制 burn、排第一、不受周下限拦截，过期自动失效。",
+  "_affinity_note": "frontend（照既定设计写页面、组件、复杂动效/3D/交互）默认派 Codex，最低 hard 档（Astra xhigh），重要页面再 --tier max；ui、motion 是 frontend 的别名。media 里带视频或 --review-video 一律 Gemini；纯音频（--audio）可派 Codex（Codex 用 exec 读文件、原生收听），按额度在两家间选。2026-12-12 起，替代“视觉/审美类一律 Claude 亲自做”“音视频一律 Gemini”。",
+  "kind_alias": {
+    "ui": "frontend",
+    "motion": "frontend"
+  },
+  "kind_min_tier": {
+    "frontend": "hard"
+  },
+  "_claude_only_note": "品牌方向、设计规范、海报、PPT 版式、图表样式、生图构图由 Claude 主导：--agent auto 拒绝；--agent codex|gemini|both 可让对方出备选稿。"
 }

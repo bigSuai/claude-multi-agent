@@ -258,6 +258,7 @@ function assess(q, agent) {
 }
 
 const MODE_RANK = { burn: 3, normal: 2, save: 1, blocked: 0 };
+const EFFORT_RANK = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 function shiftTier(tier, d) { return TIERS[Math.min(TIERS.length - 1, Math.max(0, TIERS.indexOf(tier) + d))]; }
 
 // ---------- 路由 ----------
@@ -270,13 +271,15 @@ async function route({ agent, tier, kind, needs, quotasOverride }) {
     if (!candidates.includes(a)) reasons.push(`${a} 冲刺期，加入候选`);
     candidates = [a, ...candidates.filter((x) => x !== a)];
   }
-  // 能力约束优先于额度：改文件只能 Codex，音视频只能 Gemini，不跨通道硬塞
-  const forced = needs.write ? 'codex' : needs.media ? 'gemini' : null;
+  // 能力约束优先于额度：改文件只能 Codex，视频/审片只能 Gemini（Codex 没有视频输入），纯音频两家都能听
+  if (needs.video && needs.write) throw new Error('带视频的任务只能走 Gemini（只读），不能同时 --write；先让 Gemini 出结论，再另派 Codex 改文件');
+  if (needs.video && agent === 'codex') throw new Error('Codex 不支持视频输入（--video / --review-video），请用 --agent gemini 或 auto');
+  const forced = needs.write ? 'codex' : needs.video ? 'gemini' : null;
   let chosen;
   if (agent !== 'auto') chosen = agent;
   else if (forced) {
     chosen = forced;
-    reasons.push(needs.write ? '需要改文件，只有 Codex 通道可写' : '带音视频，只有 Gemini 通道支持');
+    reasons.push(needs.write ? '需要改文件，只有 Codex 通道可写' : '带视频，只有 Gemini 通道支持');
   } else {
     let open = candidates.filter((a) => !quotas[a].blocked);
     for (const a of candidates) if (quotas[a].blocked) reasons.push(`${a} 额度低于下限，跳过`);
@@ -306,6 +309,17 @@ async function route({ agent, tier, kind, needs, quotasOverride }) {
   return { agent: chosen, tier: tierUsed, reasons, quotas };
 }
 
+// kind 规整：别名（ui、motion → frontend）、最低档位（frontend 至少 hard）、Claude 主导类只在指定 agent 时放行（出备选）
+function normalizeKind(kind, tier, agentArg) {
+  const k = (ROUTES.kind_alias || {})[kind] || kind;
+  if ((ROUTES.claude_only || []).includes(k) && agentArg === 'auto') throw new Error(`kind=${k} 属于品牌方向、设计规范、海报/PPT/图表样式、生图构图，由 Claude 主导，不自动委派。要 Astra 出备选稿：加 --agent codex（或 both）；照既定设计写页面、组件、动效：用 --kind frontend；只做截图复核：--kind review --image 截图`);
+  const min = (ROUTES.kind_min_tier || {})[k];
+  let t = tier, note = '';
+  if (min && TIERS.indexOf(tier) < TIERS.indexOf(min)) { t = min; note = `${k} 最低 ${min} 档，${tier}→${min}`; }
+  if (k !== kind) note = [`kind ${kind} 按 ${k} 处理`, note].filter(Boolean).join('；');
+  return { kind: k, tier: t, note };
+}
+
 // 用假数据检查四种情形：node delegate.mjs selftest
 function selftest() {
   const H = 3600e3, W = 7 * 864e5, now = Date.now();
@@ -324,9 +338,21 @@ async function selftestRoutes() {
     ['写代码：Codex 快过期', { codex: mk(70, 12), gemini: mk(50, 84) }, { kind: 'code', tier: 'deep', needs: { write: true } }],
     ['写代码：Codex 省着', { codex: mk(20, 140), gemini: mk(50, 84) }, { kind: 'code', tier: 'hard', needs: { write: true } }],
     ['调研：Gemini 见底', { codex: mk(50, 84), gemini: mk(5, 100) }, { kind: 'research', tier: 'standard', needs: {} }],
+    ['前端：两边都匀速', { codex: mk(50, 84), gemini: mk(50, 84) }, { kind: 'frontend', tier: 'hard', needs: { write: true } }],
+    ['纯音频：两边匀速', { codex: mk(50, 84), gemini: mk(50, 84) }, { kind: 'media', tier: 'standard', needs: { audio: true } }],
+    ['纯音频：Gemini 见底', { codex: mk(50, 84), gemini: mk(5, 100) }, { kind: 'media', tier: 'standard', needs: { audio: true } }],
+    ['视频：Codex 快过期也只走 Gemini', { codex: mk(70, 12), gemini: mk(20, 140) }, { kind: 'media', tier: 'standard', needs: { video: true } }],
   ];
   const out = {};
   for (const [name, quotasOverride, t] of sc) { const r = await route({ agent: 'auto', ...t, quotasOverride }); out[name] = `${r.agent} ${t.tier}→${r.tier} | ${r.reasons.join('；')}`; }
+  // 能力约束：视频不能派 Codex、视频不能 --write
+  for (const [name, a] of [['视频指定 codex', { agent: 'codex', needs: { video: true } }], ['视频加 --write', { agent: 'auto', needs: { video: true, write: true } }]]) {
+    try { await route({ ...a, tier: 'standard', kind: 'media', quotasOverride: { codex: mk(50, 84), gemini: mk(50, 84) } }); out[name] = '未拒绝（异常）'; } catch (e) { out[name] = '拒绝: ' + e.message; }
+  }
+  // kind 规整：别名、最低档、Claude 主导类
+  for (const [k, t, ag] of [['ui', 'standard', 'auto'], ['frontend', 'deep', 'auto'], ['frontend', 'max', 'auto'], ['design', 'standard', 'auto'], ['design', 'standard', 'codex']]) {
+    try { const n = normalizeKind(k, t, ag); out[`kind ${k}/${t}/${ag}`] = `${n.kind}/${n.tier}${n.note ? ' | ' + n.note : ''}`; } catch (e) { out[`kind ${k}/${t}/${ag}`] = '拒绝: ' + e.message.slice(0, 40) + '…'; }
+  }
   return out;
 }
 
@@ -459,45 +485,91 @@ async function main() {
     writeJson(path.join(STATE, 'claude-quota.json'), rec);
     return { saved: true, ...rec };
   }
-  if (cmd === 'selftest') return { assess: selftest(), routes: await selftestRoutes() };
+  if (cmd === 'selftest') {
+    const routes = await selftestRoutes();
+    const expect = { '写代码：Codex 快过期': /^codex/, '前端：两边都匀速': /^codex hard→hard/, '纯音频：两边匀速': /^gemini/, '纯音频：Gemini 见底': /^codex/,
+      '视频：Codex 快过期也只走 Gemini': /^gemini/, '视频指定 codex': /^拒绝/, '视频加 --write': /^拒绝/, 'kind ui/standard/auto': /^frontend\/hard/,
+      'kind frontend/max/auto': /^frontend\/max/, 'kind design/standard/auto': /^拒绝/, 'kind design/standard/codex': /^design\/standard/ };
+    const failures = Object.entries(expect).filter(([k, re]) => !re.test(routes[k] || '')).map(([k]) => k);
+    if (failures.length) process.exitCode = 3;
+    return { assess: selftest(), routes, failures };
+  }
   if (cmd !== 'run') throw new Error('用法: delegate.mjs status [--fresh] | run --kind K --tier T [--agent auto|codex|gemini|both] [--family F] [--effort E] (--task "..." | --task-file F) [--cwd D] [--write] ...');
-  const tier = o.tier || 'standard', kind = o.kind || 'code', agentArg = o.agent || 'auto';
-  if ((ROUTES.claude_only || []).includes(kind) && agentArg === 'auto') throw new Error(`kind=${kind} 属于视觉/审美类，由 Claude 亲自完成，不委派。只想让别家做截图复核，用 --kind review --agent gemini --image 截图`);
-  if (!TIERS.includes(tier)) throw new Error('tier 取值: ' + TIERS.join('|'));
+  const agentArg = String(o.agent || 'auto').toLowerCase();
+  if (!['auto', 'codex', 'gemini', 'both'].includes(agentArg)) throw new Error('--agent 取值: auto|codex|gemini|both');
+  const tierReq = String(o.tier || 'standard').toLowerCase();
+  if (!TIERS.includes(tierReq)) throw new Error('tier 取值: ' + TIERS.join('|'));
+  const nk = normalizeKind(String(o.kind || 'code').toLowerCase(), tierReq, agentArg);
+  const tier = nk.tier, kind = nk.kind;
+  if (o.write && agentArg === 'gemini') throw new Error('Gemini 通道只读，不能 --write；改文件用 --agent codex 或 auto');
   let prompt = o.task || '';
   if (o['task-file']) prompt += fs.readFileSync(o['task-file'], 'utf8');
   if (!prompt.trim()) throw new Error('缺少 --task 或 --task-file');
-  const cwd = path.resolve(o.cwd || process.cwd());
-  // persistent 会长时间自己推进，默认给 4 小时上限；其他档位默认 15 分钟
-  const timeout = Number(o.timeout || (o.effort === 'persistent' ? 14400 : 900));
-  const agents = agentArg === 'both' ? ['codex', 'gemini'] : [agentArg];
-  // Start record: the Stop hook checks it by Claude session id and time instead of guessing from command text
-  try { fs.appendFileSync(path.join(STATE, 'started.jsonl'), JSON.stringify({ ts: new Date().toISOString(), session: process.env.CLAUDE_CODE_SESSION_ID || null, agents, kind, tier }) + '\n'); } catch { }
-  const results = await Promise.all(agents.map(async (agent) => {
-    const t0 = Date.now();
-    const needs = { write: !!o.write, media: !!(o.video.length || o.audio.length || o['review-video']) };
+  // 附件先转绝对路径（之后 cwd 可能换成音频目录），并确认存在
+  for (const k of ['image', 'video', 'audio', 'text-file']) o[k] = o[k].map((p) => path.resolve(p));
+  if (o['review-video']) o['review-video'] = path.resolve(o['review-video']);
+  for (const p of [...o.image, ...o.video, ...o.audio, ...o['text-file'], ...(o['review-video'] ? [o['review-video']] : [])])
+    if (!fs.existsSync(p)) throw new Error('附件不存在: ' + p);
+  const audioWarn = o.audio.filter((p) => !/\.wav$/i.test(p) || fs.statSync(p).size > 8 * 1024 * 1024);
+  // Codex 听音频靠自己的 exec 工具读文件：没给 --cwd 时用第一个音频所在目录
+  const cwd = path.resolve(o.cwd || (o.audio.length ? path.dirname(o.audio[0]) : process.cwd()));
+  // persistent 会长时间自己推进，默认给 4 小时上限；frontend（xhigh/max 写页面）默认 30 分钟；其他默认 15 分钟
+  const timeout = Number(o.timeout || (o.effort === 'persistent' ? 14400 : kind === 'frontend' ? 1800 : 900));
+  if (!(timeout > 0)) throw new Error('--timeout 需要正数（秒）');
+  const needs = { write: !!o.write, video: !!(o.video.length || o['review-video']), audio: !!o.audio.length };
+  let agents = agentArg === 'both' ? ['codex', 'gemini'] : [agentArg];
+  const preNotes = [];
+  if (agentArg === 'both' && needs.video) { agents = ['gemini']; preNotes.push('带视频：--agent both 收敛为 Gemini 单路（Codex 没有视频输入）'); }
+  if (o.family && !['codex', 'gemini'].includes(agentArg)) throw new Error('--family 需要同时用 --agent 指定对应的一家（codex 或 gemini）');
+
+  // 第一步：每一路先把路由、模型、档位全部确定，任何一路不合法就整体拒绝，一路都不启动
+  const plans = [];
+  for (const agent of agents) {
     const r = await route({ agent, tier, kind, needs });
+    r.reasons.unshift(...preNotes, ...(nk.note ? [nk.note] : []));
+    const minT = (ROUTES.kind_min_tier || {})[kind];
+    if (minT && TIERS.indexOf(r.tier) < TIERS.indexOf(minT)) { r.reasons.push(`${kind} 不低于 ${minT} 档，${r.tier}→${minT}`); r.tier = minT; }
     const cat = r.agent === 'codex' ? await codexCatalog(o.fresh) : await geminiCatalog(o.fresh);
-    if (o.family && agentArg !== r.agent) throw new Error('--family 需要同时用 --agent 指定对应的一家（codex 或 gemini）');
     const pick = pickModel(r.agent, cat, r.tier, kind, o.family);
     // --effort 手动指定思考档位（如 Codex 的 persistent、ultra），必须是该模型目录里列出的档位
     if (o.effort) {
       const fam = cat[pick.family];
       const list = r.agent === 'codex' ? (fam.efforts || []) : Object.keys(fam.efforts || {});
       if (!list.includes(o.effort)) throw new Error(`${pick.model} 不支持思考档位 ${o.effort}，可选: ${list.join(', ')}`);
+      // 有最低档的 kind（frontend）不允许用 --effort 压到最低档对应的思考档位以下
+      const minEffort = minT && ROUTES[r.agent].tiers[minT]?.effort;
+      if (minEffort && EFFORT_RANK.indexOf(o.effort) >= 0 && EFFORT_RANK.indexOf(o.effort) < EFFORT_RANK.indexOf(minEffort))
+        throw new Error(`kind=${kind} 最低 ${minT} 档（${r.agent} ${minEffort}），--effort ${o.effort} 太低`);
       pick.effort = o.effort;
       if (r.agent === 'gemini') pick.model = fam.efforts[o.effort];
       r.reasons.push(`按 --effort 指定思考档位 ${o.effort}`);
     }
+    let agentPrompt = prompt;
+    if (r.agent === 'codex' && o.audio.length) {
+      const ok = ROUTES.codex.audio_families || [];
+      if (!ok.includes(pick.family)) throw new Error(`Codex 家族 ${pick.family} 未确认支持音频输入（routes.json codex.audio_families: ${ok.join(', ') || '空'}）`);
+      agentPrompt += `\n\n--- 音频文件（请用你原生的听音能力收听：用 exec 工具把文件读成 base64，再以 audio("data:audio/wav;base64,...") 交给自己听；不要运行语音识别、Python、ffmpeg 等转写程序。读不到或听不了就在回复第一行写 AUDIO_UNREADABLE 并说明原因） ---\n` + o.audio.join('\n');
+      r.reasons.push('Codex 原生听音频：文件路径写进简报，工作目录 ' + cwd);
+      if (audioWarn.length) r.reasons.push('注意：非 WAV 或超过 8 MB 的音频可能听不全，建议转成 16 kHz 单声道 WAV、一两分钟以内: ' + audioWarn.join(', '));
+    }
     const serviceTier = r.agent === 'codex' ? codexServiceTier(r.quotas.codex.mode) : undefined;
     if (serviceTier) r.reasons.push(serviceTier === 'priority' ? 'Codex 开 Fast 模式（约 2 倍速，额度按 2 倍扣）' : `codex 处于 ${r.quotas.codex.mode}，关 Fast，用标准速度`);
-    const receipt = { agent: r.agent, model: pick.model, effort: pick.effort, service_tier: serviceTier, tier_requested: tier, tier_used: r.tier, kind,
+    plans.push({ r, pick, serviceTier, agentPrompt });
+  }
+
+  // 开跑记录：Stop 钩子按 Claude 会话 id 和时间核对"这一轮真的委派过"；只在全部检查通过、即将启动时写
+  try { fs.appendFileSync(path.join(STATE, 'started.jsonl'), JSON.stringify({ ts: new Date().toISOString(), session: process.env.CLAUDE_CODE_SESSION_ID || null, agents: plans.map((p) => p.r.agent), kind, tier }) + '\n'); } catch { }
+  // 第二步：并行执行
+  const results = await Promise.all(plans.map(async ({ r, pick, serviceTier, agentPrompt }) => {
+    const t0 = Date.now();
+    const receipt = { agent: r.agent, model: pick.model, effort: pick.effort, service_tier: serviceTier, tier_requested: tierReq, tier_used: r.tier, kind,
       routing: r.reasons, quota_before: { [r.agent]: r.quotas[r.agent].note } };
     try {
       const out = r.agent === 'codex'
-        ? await runCodex({ model: pick.model, effort: pick.effort, prompt, cwd, write: !!o.write, timeout, images: o.image, textFiles: o['text-file'], serviceTier })
+        ? await runCodex({ model: pick.model, effort: pick.effort, prompt: agentPrompt, cwd, write: !!o.write, timeout, images: o.image, textFiles: o['text-file'], serviceTier })
         : await runGeminiRetry({ model: pick.model, prompt, timeout, images: o.image, videos: o.video, audios: o.audio, textFiles: o['text-file'], reviewVideo: o['review-video'] });
       Object.assign(receipt, { ok: true, ...out });
+      if (r.agent === 'codex' && o.audio.length && /^\s*AUDIO_UNREADABLE/.test(out.response || '')) Object.assign(receipt, { ok: false, error: 'Codex 没能听到音频：' + out.response.slice(0, 300) });
       if (r.agent === 'gemini' && o.write) receipt.note = 'Gemini 通道只读，未改动文件；按回稿由 Claude 落地';
       if (r.agent === 'gemini' && o.cwd && !o['text-file'].length) receipt.warning = 'Gemini 在隔离空目录运行，看不到 --cwd；需要它读的文件请用 --text-file 传入';
     } catch (e) { Object.assign(receipt, { ok: false, error: e.message }); }

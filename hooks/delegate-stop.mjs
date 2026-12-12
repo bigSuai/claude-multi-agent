@@ -124,7 +124,7 @@ process.stdin.on('end', () => {
       reason: `[委派检查] 这一轮用了 ${ok.length} 次工具、产出了文件或改动，但没有派给 Codex/Gemini。收尾前按全局规则判断一次：`
         + '如果产出是要交给用户的重要成果（成稿、剧本、报告、方案、代码改动、配置），先用 multi-agent 技能派另一个模型独立复核一轮'
         + `（node "${DELEGATE}" run --kind review …，成稿/长文用 --text-file 传给 Gemini，代码给 Codex），核对意见后再交付；`
-        + '如果确实不需要（纯视觉/审美制作、很小的改动、用户明确说不用、这轮只是在执行别人已复核过的方案），不用派，在给用户的回复里用一句话说明为什么没派，然后正常结束。'
+        + '如果确实不需要（Claude 主导的设计稿、很小的改动、用户明确说不用、这轮只是在执行别人已复核过的方案），不用派，在给用户的回复里用一句话说明为什么没派，然后正常结束。'
     }));
   } catch (err) {
     process.stderr.write(`delegate-stop: ${err && err.code || 'error'} ${err && err.message || ''}\n`.slice(0, 300)); // 放行，但留个痕迹

@@ -9,7 +9,7 @@
 ## 能做什么
 
 - **一个入口派活**：`node delegate.mjs run --kind code --tier deep --task "…"`，回执是 JSON（用的哪个模型、哪个档位、为什么这样路由、结果）。
-- **模型不写死**：`routes.json` 只写模型"家族"（如 Codex 的 sol / astra，Gemini 的 hydrogen / neon），脚本每小时从 `codex debug models` 和 `agy models` 读目录，取每个家族的最高版本。出了新版本自动换上；出了新家族，`status` 会在 `unmapped_families` 里提醒。
+- **模型不写死**：`routes.json` 只写模型"家族"（如 Codex 的 astra，Gemini 的 hydrogen / neon），脚本每小时从 `codex debug models` 和 `agy models` 读目录，取每个家族的最高版本。出了新版本自动换上；出了新家族，`status` 会在 `unmapped_families` 里提醒。
 - **按难度分五档**：quick / standard / deep / hard / max，每档对应"家族 + 思考强度"。
 - **按额度均衡**：每家按周额度判定四种状态，自动升降档或换人：
 
@@ -33,7 +33,8 @@
 - **手动指定家族**：`--agent gemini --family carbon --tier hard` 这类写法跳过自动选家族，仍用该家族最新版本、思考档位按 tier 取最接近的；可以用 excluded 里的家族。Gemini 4 Carbon 是深度推理/验证型，比 Neon 慢、Pro 额度约耗 3 倍，综合和编码不如 Neon XHigh，所以不进自动路由；跨系统根因调查、复杂架构复核、长材料多层关系核对时手动用它。
 - **Gemini 网络抖动**：遇到 EOF、连接重置、Eligibility check failed、502/503/504 这类瞬时错误自动重试两次（间隔 15s、45s）；失败原因写进 `state/runs.jsonl`。
 - **能力约束优先**：要改文件（`--write`）一律走 Codex；带视频/音频一律走 Gemini；不会因为额度把活硬塞给做不了的一方。
-- **视觉类留给 Claude**：`--kind design|ui|visual|motion|art` 会被拒绝委派。这是作者的偏好（觉得 Claude 审美更好），不需要可以在 `routes.json` 的 `claude_only` 里删掉。
+- **前端与视觉混合分工（2026-12-12 起）**：`--kind frontend`（别名 ui、motion）照既定设计写页面、组件、动效，默认派 Codex，最低 hard 档（Astra xhigh，`--effort` 也压不下去），默认超时 30 分钟；重要页面建议 Claude 与 Astra 各出一版、截图匿名比较择优。`design|visual|art`（品牌方向、海报、PPT 版式、图表样式、生图构图）由 Claude 主导，`--agent auto` 会被拒绝，显式 `--agent codex|gemini|both` 可出备选稿。这是作者基于公开评测的偏好，不需要可以改 `routes.json` 的 `claude_only`、`kind_min_tier`。
+- **音频与视频**：视频和 `--review-video` 只走 Gemini（指定 Codex 或加 `--write` 报错，`--agent both` 收敛为 Gemini 单路）。纯 `--audio` 两家都能听：派 Codex 时脚本把音频绝对路径写进简报，没给 `--cwd` 就用音频所在目录，Codex 用 exec 工具读文件后原生收听（`routes.json` 的 `codex.audio_families` 限定已验证的家族）。`--agent both` 会先检查两路，任何一路不合法就一路都不启动。
 - **派活提醒钩子**：Claude 在长任务里容易一路自己干到底。`hooks/delegate-nudge.mjs` 挂在 Claude Code 的 PostToolUse 上，同一会话连续 40 次工具调用没委派就提醒一次。
 - **额度看板**：本机网页 http://127.0.0.1:7788 + Windows 托盘图标（三根竖条 = 三家剩余额度，低于 30% 变黄、低于 15% 变红），另有最近委派记录。
 
