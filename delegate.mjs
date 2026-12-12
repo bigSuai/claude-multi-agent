@@ -338,6 +338,10 @@ function codexServiceTier(mode) {
 }
 async function runCodex({ model, effort, prompt, cwd, write, timeout, images, textFiles = [], serviceTier = 'default' }) {
   for (const f of textFiles) prompt += `\n\n--- ${path.basename(f)} ---\n` + fs.readFileSync(f, 'utf8');
+  // On Windows, Chromium launched inside the Codex sandbox crashes (0x80000003) and pops a system error dialog on the user's desktop
+  if (IS_WINDOWS && !process.env.MA_ALLOW_BROWSER) prompt = '[Environment limit] You run inside the Codex sandbox on Windows; launching Chrome/Chromium/Edge/chrome-headless-shell here crashes and pops an error dialog on the user\'s desktop. '
+    + 'Do not start any browser: no Playwright, Puppeteer, Lighthouse, browser screenshots, or tests/scripts that depend on them. '
+    + 'For anything that needs browser verification, end your reply with a "needs browser check" list (page, action, expected result) for the orchestrator to verify.\n\n' + prompt;
   const last = path.join(TMP, `codex-last-${process.pid}-${Date.now()}.txt`);
   fs.mkdirSync(TMP, { recursive: true });
   const args = ['exec', '--json', '--skip-git-repo-check', '-m', model,
