@@ -456,7 +456,7 @@ async function main() {
     return { saved: true, ...rec };
   }
   if (cmd === 'selftest') return { assess: selftest(), routes: await selftestRoutes() };
-  if (cmd !== 'run') throw new Error('用法: delegate.mjs status [--fresh] | run --kind K --tier T [--agent auto|codex|gemini|both] [--family F] (--task "..." | --task-file F) [--cwd D] [--write] ...');
+  if (cmd !== 'run') throw new Error('用法: delegate.mjs status [--fresh] | run --kind K --tier T [--agent auto|codex|gemini|both] [--family F] [--effort E] (--task "..." | --task-file F) [--cwd D] [--write] ...');
   const tier = o.tier || 'standard', kind = o.kind || 'code', agentArg = o.agent || 'auto';
   if ((ROUTES.claude_only || []).includes(kind) && agentArg === 'auto') throw new Error(`kind=${kind} 属于视觉/审美类，由 Claude 亲自完成，不委派。只想让别家做截图复核，用 --kind review --agent gemini --image 截图`);
   if (!TIERS.includes(tier)) throw new Error('tier 取值: ' + TIERS.join('|'));
@@ -464,7 +464,8 @@ async function main() {
   if (o['task-file']) prompt += fs.readFileSync(o['task-file'], 'utf8');
   if (!prompt.trim()) throw new Error('缺少 --task 或 --task-file');
   const cwd = path.resolve(o.cwd || process.cwd());
-  const timeout = Number(o.timeout || 900);
+  // persistent 会长时间自己推进，默认给 4 小时上限；其他档位默认 15 分钟
+  const timeout = Number(o.timeout || (o.effort === 'persistent' ? 14400 : 900));
   const agents = agentArg === 'both' ? ['codex', 'gemini'] : [agentArg];
   const results = await Promise.all(agents.map(async (agent) => {
     const t0 = Date.now();
@@ -473,6 +474,15 @@ async function main() {
     const cat = r.agent === 'codex' ? await codexCatalog(o.fresh) : await geminiCatalog(o.fresh);
     if (o.family && agentArg !== r.agent) throw new Error('--family 需要同时用 --agent 指定对应的一家（codex 或 gemini）');
     const pick = pickModel(r.agent, cat, r.tier, kind, o.family);
+    // --effort 手动指定思考档位（如 Codex 的 persistent、ultra），必须是该模型目录里列出的档位
+    if (o.effort) {
+      const fam = cat[pick.family];
+      const list = r.agent === 'codex' ? (fam.efforts || []) : Object.keys(fam.efforts || {});
+      if (!list.includes(o.effort)) throw new Error(`${pick.model} 不支持思考档位 ${o.effort}，可选: ${list.join(', ')}`);
+      pick.effort = o.effort;
+      if (r.agent === 'gemini') pick.model = fam.efforts[o.effort];
+      r.reasons.push(`按 --effort 指定思考档位 ${o.effort}`);
+    }
     const serviceTier = r.agent === 'codex' ? codexServiceTier(r.quotas.codex.mode) : undefined;
     if (serviceTier) r.reasons.push(serviceTier === 'priority' ? 'Codex 开 Fast 模式（约 2 倍速，额度按 2 倍扣）' : `codex 处于 ${r.quotas.codex.mode}，关 Fast，用标准速度`);
     const receipt = { agent: r.agent, model: pick.model, effort: pick.effort, service_tier: serviceTier, tier_requested: tier, tier_used: r.tier, kind,

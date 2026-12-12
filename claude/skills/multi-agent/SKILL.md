@@ -49,15 +49,17 @@ Gemini 只能读本地文件（MP4/WAV）。网上的视频先用 yt-dlp 之类�
 
 | tier | 用于 | Codex | Gemini |
 |---|---|---|---|
-| quick | 机械抽取、格式转换、简单问答 | sol low | hydrogen low |
-| standard | 常规实现、摘要、普通改稿 | sol medium | hydrogen high |
-| deep | 多文件改动、难调试、细致评审 | sol xhigh | hydrogen xhigh |
-| hard | 跨模块设计、疑难 bug、多约束方案 | astra high | neon high |
-| max | 最难且高影响、难回退 | astra xhigh | neon xhigh |
+| quick | 机械抽取、格式转换、简单问答 | astra low | hydrogen low |
+| standard | 常规实现、摘要、普通改稿 | astra medium | hydrogen high |
+| deep | 多文件改动、难调试、细致评审 | astra high | hydrogen xhigh |
+| hard | 跨模块设计、疑难 bug、多约束方案 | astra xhigh | neon high |
+| max | 最难且高影响、难回退、大型工程/迁移 | astra max | neon xhigh |
 
-选档依据（2026-12 公开评测）：Sol 从 high 升到 xhigh 有提升、成本只多约 18%；Sol max 不比 xhigh 强，不用。Astra high 仍强于 Sol xhigh/max。Astra 单价是 Sol 的 4 倍，同题实测约多耗 2.8 倍额度，只给真正难的活。Astra max 相对 xhigh 几乎无提升，最高只到 xhigh。
+选档依据（2026-12-12 起）：Codex 全部用 Astra。6.3 Astra 在订阅里的可用量约为 6.2 Astra 的 3 倍、与 6.2 Sol 相近，能力明显更强，所以不再用 Sol。6.3 high 编码综合已超过 6.2 Astra max、耗时少约一半；xhigh 编码分和 high 持平、成本多约 56%，留给复杂推理和复核；max 对大型工程、迁移、长任务提升明显。
 
-家族→版本由脚本每小时从 `codex debug models` 和 `agy models` 实时解析，取同家族最高版本（GPT 6.2→6.5→7 自动跟上，即将下线的隐藏型号不选）。Codex 按用户要求只用 sol 和 astra（terra、luna 列在 routes.json 的 excluded 里不用）。`status` 里出现 `unmapped_families` 说明上了新家族，按其定位改 `<MA_HOME>\routes.json` 的 families。
+**persistent 档（手动）**：6.3 Astra 新增的长任务模式，会持续推进、主动做后续、时间预算会续期，成本约 high 的 9.5 倍，不进自动路由。适合"连续几小时修测试直到全过、盯渲染/CI 结果并继续修正"这类要反复迭代的活。用法：`--agent codex --effort persistent --timeout <秒>`（不写 --timeout 默认 4 小时上限），简报里写清完成条件和停止条件。`--effort` 也可以手动指定 ultra 等其他档位，必须是模型目录里有的。
+
+家族→版本由脚本每小时从 `codex debug models` 和 `agy models` 实时解析，取同家族最高版本（GPT 6.2→6.5→7 自动跟上，即将下线的隐藏型号不选）。Codex 现在只用 astra（sol、terra、luna 列在 routes.json 的 excluded 里不用）。`status` 里出现 `unmapped_families` 说明上了新家族，按其定位改 `<MA_HOME>\routes.json` 的 families。
 
 ## 额度均衡原则
 

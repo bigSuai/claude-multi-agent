@@ -1,39 +1,37 @@
 {
-  "_note": "只写模型家族和角色，不写版本号。delegate.mjs 从 CLI 实时目录里挑同家族最高版本，新版本上架自动切换。Codex 按用户要求只用 sol 和 astra；新家族只在 status 里提示，不会自动启用。",
+  "_note": "只写模型家族和角色，不写版本号。delegate.mjs 从 CLI 实时目录里挑同家族最高版本，新版本上架自动切换。Codex 只用 routes 里 families 列出的家族（目前只有 astra）；新家族只在 status 里提示，不会自动启用。",
   "codex": {
     "families": {
-      "coding": [
-        "sol"
-      ],
       "flagship": [
         "astra"
       ]
     },
     "tiers": {
       "quick": {
-        "role": "coding",
+        "role": "flagship",
         "effort": "low"
       },
       "standard": {
-        "role": "coding",
+        "role": "flagship",
         "effort": "medium"
       },
       "deep": {
-        "role": "coding",
-        "effort": "xhigh"
-      },
-      "hard": {
         "role": "flagship",
         "effort": "high"
       },
-      "max": {
+      "hard": {
         "role": "flagship",
         "effort": "xhigh"
+      },
+      "max": {
+        "role": "flagship",
+        "effort": "max"
       }
     },
     "excluded": [
       "terra",
-      "luna"
+      "luna",
+      "sol"
     ],
     "service_tier": {
       "_note": "Codex 速度档。priority=Fast（约2倍速、额度按2倍扣），default=标准；flex 在订阅账号上不支持。默认开 Fast，只有 save（省额度）和 blocked 时关。",
@@ -42,7 +40,7 @@
       "save": "default",
       "blocked": "default"
     },
-    "_tiers_note": "依据 2026-12 公开评测：Sol high→xhigh 编码分有提升（AA 47→50）、每题成本约 +18%；Sol max 不比 xhigh 强却贵约 37%，所以不用。Astra high 仍高于 Sol xhigh/max，难题升到 Astra。Astra 单价是 Sol 的 4 倍，同题实测约多耗 2.8 倍额度；Astra max 相对 xhigh 几乎无提升、成本约 1.9 倍，所以最高只到 xhigh。"
+    "_tiers_note": "2026-12-12 起全部用 Astra（6.3 起订阅内可用量约为 6.2 Astra 的 3 倍，与 6.2 Sol 相近，能力明显更强）。依据公开评测：6.3 high 编码综合已超过 6.2 Astra max、耗时少约 58%；high→xhigh 编码分持平、成本约 +56%，xhigh 主要给复杂推理和复核；max 对大型工程、迁移、长任务提升明显（相对 high 成本约 2.9 倍）。persistent（长任务持续推进、会主动做后续、时间预算会续期，成本约 high 的 9.5 倍）不进自动路由，只用 --effort persistent 手动选，并给足 --timeout。"
   },
   "gemini": {
     "families": {
