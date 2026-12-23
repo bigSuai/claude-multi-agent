@@ -44,11 +44,15 @@
       "save": "default",
       "blocked": "default"
     },
-    "_tiers_note": "2026-12-12 起全部用 Astra（6.3 起订阅内可用量约为 6.2 Astra 的 3 倍，与 6.2 Sol 相近，能力明显更强）。依据公开评测：6.3 high 编码综合已超过 6.2 Astra max、耗时少约 58%；high→xhigh 编码分持平、成本约 +56%，xhigh 主要给复杂推理和复核；max 对大型工程、迁移、长任务提升明显（相对 high 成本约 2.9 倍）。persistent（长任务持续推进、会主动做后续、时间预算会续期，成本约 high 的 9.5 倍）不进自动路由，只用 --effort persistent 手动选，并给足 --timeout。"
+    "_tiers_note": "2026-12-12 起全部用 Astra（6.3 起订阅内可用量约为 6.2 Astra 的 3 倍，与 6.2 Sol 相近，能力明显更强）。依据公开评测：6.3 high 编码综合已超过 6.2 Astra max、耗时少约 58%；high→xhigh 编码分持平、成本约 +56%，xhigh 主要给复杂推理和复核；max 对大型工程、迁移、长任务提升明显（相对 high 成本约 2.9 倍）。persistent（长任务持续推进、会主动做后续、时间预算会续期，成本约 high 的 9.5 倍）不进自动路由，只用 --effort persistent 手动选，并给足 --timeout。",
+    "video_families": [
+      "astra"
+    ]
   },
   "gemini": {
     "families": {
       "routine": [
+        "helium",
         "hydrogen"
       ],
       "complex": [
@@ -79,6 +83,10 @@
     },
     "excluded": [
       "carbon"
+    ],
+    "known_ignored": [
+      "gemini-pro-orchestrator",
+      "gemini-pro-orchestrator-neon"
     ],
     "_excluded_note": "carbon（Gemini 4 Carbon）：深度推理/验证型，速度约 Hydrogen 的 1/2.5、Pro 额度消耗约 Neon 的 3 倍，编码和综合分不如 Neon XHigh，不进自动路由。跨系统根因调查、复杂架构复核时手动用：--agent gemini --family carbon --tier hard（2026-12 调研）。"
   },
@@ -124,6 +132,30 @@
     "plan": [
       "codex",
       "gemini"
+    ],
+    "critical": [
+      "codex",
+      "gemini"
+    ],
+    "workflow": [
+      "codex",
+      "gemini"
+    ],
+    "multi-source": [
+      "codex",
+      "gemini"
+    ],
+    "video-review": [
+      "gemini",
+      "codex"
+    ],
+    "creative": [
+      "codex",
+      "gemini"
+    ],
+    "cross-check": [
+      "codex",
+      "gemini"
     ]
   },
   "quota": {
@@ -132,22 +164,31 @@
     "pace_slack": 10,
     "burn_hours": 36,
     "burn_margin": 20,
-    "save_ratio": 0.6
+    "save_ratio": 0.6,
+    "claude_five_hour_floor": 30
   },
   "claude_only": [
     "design",
     "visual",
-    "art"
+    "art",
+    "motion"
   ],
   "deadlines": [],
   "_deadlines_note": "冲刺期限：在某个时间点前用完某家额度（例如重置卡快过期）。示例：[{\"agent\":\"codex\",\"until\":\"2026-12-31T06:00:00+08:00\",\"reason\":\"重置卡月底过期\"}]。期限内该家强制 burn、排第一、不受周下限拦截，过期自动失效。",
-  "_affinity_note": "frontend（照既定设计写页面、组件、复杂动效/3D/交互）默认派 Codex，最低 hard 档（Astra xhigh），重要页面再 --tier max；ui、motion 是 frontend 的别名。media 里带视频或 --review-video 一律 Gemini；纯音频（--audio）可派 Codex（Codex 用 exec 读文件、原生收听），按额度在两家间选。2026-12-12 起，替代“视觉/审美类一律 Claude 亲自做”“音视频一律 Gemini”。",
+  "_affinity_note": "frontend、独立评审、重要验收、多材料判断和正式审片至少 hard，关键裁决至少 max。普通 MP4 优先交有视频工具的 Codex，--review-video 用 Gemini 专项检查，both 另加 Codex 独立检查。video_families 为空时不派视频给 Codex。",
   "kind_alias": {
     "ui": "frontend",
-    "motion": "frontend"
+    "film": "motion",
+    "3d": "motion"
   },
   "kind_min_tier": {
-    "frontend": "hard"
+    "frontend": "hard",
+    "motion": "hard",
+    "review": "hard",
+    "workflow": "hard",
+    "critical": "max",
+    "multi-source": "hard",
+    "video-review": "hard"
   },
-  "_claude_only_note": "品牌方向、设计规范、海报、PPT 版式、图表样式、生图构图由 Claude 主导：--agent auto 拒绝；--agent codex|gemini|both 可让对方出备选稿。"
+  "_claude_only_note": "品牌方向、设计规范、海报、PPT 版式、图表样式、生图构图由 Claude 主导：--agent auto 拒绝；--agent codex|gemini|both 可让对方出备选稿。motion（别名 film、3d）是代码短片、创意动效、没定样子的 3D 场景，2026-12-22 起按作者实际对比改由 Claude 主做；Claude 额度为 offload 时，auto 会把实现转成 frontend 派给 Codex，方向和验收仍归 Claude。"
 }

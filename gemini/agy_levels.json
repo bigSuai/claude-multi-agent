@@ -1,5 +1,5 @@
 {
-  "families": {"routine": "hydrogen", "complex": "neon", "second_opinion": "argon"},
+  "families": {"routine": ["helium", "hydrogen"], "complex": "neon", "second_opinion": "argon"},
   "levels": {
     "simple": ["routine", "low"],
     "standard": ["routine", "high"],

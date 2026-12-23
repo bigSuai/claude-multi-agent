@@ -85,6 +85,13 @@
   th, td { text-align: left; padding: 9px 14px; font-size: 13px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   th { color: var(--ink-3); font-weight: 500; font-size: 12px; }
   tr:last-child td { border-bottom: 0; }
+  #runs { overflow-x: auto; }
+  td .detail { display: block; color: var(--ink-3); font-size: 12px; margin-top: 4px; }
+  td.route { min-width: 170px; white-space: normal; overflow-wrap: anywhere; }
+  @media (max-width: 680px) {
+    .runs-head, .tally { flex-wrap: wrap; }
+    th, td { padding: 8px; }
+  }
   td.model { color: var(--ink-2); }
   td.fail { color: var(--bad); }
   td .dot { display: inline-block; width: 8px; height: 8px; margin-right: 8px; vertical-align: 1px; }
@@ -165,7 +172,7 @@ function cardHTML(key, q) {
     body = `<div class="win"><div class="missing">5 小时：Codex 记录里没有这一项</div></div>` + body;
   if (!q.known) body = `<div class="missing">${key === 'claude'
     ? '还没有读数。在任一 Claude 会话里说"刷新额度"即可写入。'
-    : '读不到额度' + (q.error ? '：' + q.error : '')}</div>`;
+    : '读不到额度' + (q.error ? '：' + safeText(q.error) : '')}</div>`;
 
   let fresh = `读数：${ago(q.at)}`;
   if (key === 'claude' && q.known && q.age_hours >= 0.33)
@@ -174,17 +181,33 @@ function cardHTML(key, q) {
   const m = q.assess?.mode || 'normal';
   return `<div class="card">
     <div class="head"><span class="dot" style="background:${a.color}"></span>
-      <span class="name">${a.name}</span>${q.plan ? `<span class="plan">${q.plan}</span>` : ''}
+      <span class="name">${a.name}</span>${q.plan ? `<span class="plan">${safeText(q.plan)}</span>` : ''}
       <span class="mode ${m}">${q.assess?.deadline && m === 'burn' ? '冲刺' : MODE[m]}</span></div>
     ${body}
-    <div class="foot">${q.assess?.deadline ? deadlineHTML(q.assess.deadline) : ''}${key === 'claude' || q.assess?.deadline ? '' : `<div class="advice">${q.assess?.advice || ''}</div>`}${fresh}</div>
+    <div class="foot">${q.assess?.deadline ? deadlineHTML(q.assess.deadline) : ''}${key === 'claude' || q.assess?.deadline ? '' : `<div class="advice">${safeText(q.assess?.advice)}</div>`}${fresh}</div>
   </div>`;
 }
 
 function deadlineHTML(d) {
-  return `<div class="sprint"><b>冲刺：${when(d.until)} 前用完</b><br>${d.reason}。还剩 ${Math.round(d.remaining)}%，离截止 ${until(d.until - Date.now())}，平均每小时要用掉 ${d.per_hour}%。</div>`;
+  return `<div class="sprint"><b>冲刺：${when(d.until)} 前用完</b><br>${safeText(d.reason)}。还剩 ${Math.round(d.remaining)}%，离截止 ${until(d.until - Date.now())}，平均每小时要用掉 ${d.per_hour}%。</div>`;
 }
 
+const safeText = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+function routingHTML(r) {
+  const from = r.requested && r.requested !== r.tier ? safeText(r.requested) + ' → ' : '';
+  const named = r.adjustment === 'user_named_level' || r.adjustment?.includes('显式');
+  const modes = { burn: '富余', save: '偏紧', blocked: '见底', normal: '匀速', unknown: '读数未知' };
+  const change = {quota_up:'额度升档', quota_down:'额度降档', floor_protected:'下限保护',
+    task_floor:'按任务提档', independent_family:'独立模型', user_named_level:'用户指定'};
+  const adjusted = r.requested && r.requested !== r.tier;
+  const note = named ? '用户指定' : change[r.adjustment] ||
+    (r.adjustment?.includes('下限保护') ? '下限保护' :
+      adjusted && r.mode === 'burn' ? '富余提档' :
+      adjusted && r.minimum === r.tier ? '按任务选档' : '');
+  const action = [modes[r.mode], note, !named && r.minimum && '下限 ' + r.minimum].filter(Boolean);
+  return safeText(r.kind) + ' / ' + from + safeText(r.tier)
+    + (action.length ? '<span class="detail">' + safeText(action.join(' · ')) + '</span>' : '');
+}
 function runsHTML(runs) {
   const today = new Date().toDateString();
   const t = { codex: 0, gemini: 0 };
@@ -192,12 +215,12 @@ function runsHTML(runs) {
   document.getElementById('tally').innerHTML = Object.entries(t)
     .map(([k, n]) => `<span><span class="dot" style="background:${AGENTS[k].color};width:8px;height:8px"></span>今天 ${AGENTS[k].name} ${n} 次</span>`).join('');
   if (!runs.length) return `<div class="empty">还没有委派记录</div>`;
-  return `<table><thead><tr><th>时间</th><th>派给</th><th>模型</th><th>种类 / 档位</th><th>用时</th><th>结果</th></tr></thead><tbody>
+  return `<table><thead><tr><th>时间</th><th>派给</th><th>模型</th><th>任务 / 选档依据</th><th>用时</th><th>结果</th></tr></thead><tbody>
     ${runs.slice(0, 12).map((r) => `<tr>
       <td>${when(Date.parse(r.ts))}</td>
-      <td><span class="dot" style="background:${AGENTS[r.agent]?.color || 'var(--ink-3)'}"></span>${AGENTS[r.agent]?.name || r.agent}</td>
-      <td class="model">${r.model || ''} @ ${r.effort || ''}</td>
-      <td>${r.kind || ''} / ${r.tier || ''}</td>
+      <td><span class="dot" style="background:${AGENTS[r.agent]?.color || 'var(--ink-3)'}"></span>${safeText(AGENTS[r.agent]?.name || r.agent)}${r.origin ? '<span class="detail">' + safeText(r.origin) + ' 派单</span>' : ''}</td>
+      <td class="model">${safeText(r.model)} @ ${safeText(r.effort)}</td>
+      <td class="route">${routingHTML(r)}</td>
       <td>${r.secs >= 60 ? Math.floor(r.secs / 60) + ' 分 ' + (r.secs % 60) + ' 秒' : r.secs + ' 秒'}</td>
       <td class="${r.ok ? '' : 'fail'}">${r.ok ? '完成' : '失败'}</td></tr>`).join('')}
   </tbody></table>`;

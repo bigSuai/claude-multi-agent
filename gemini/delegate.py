@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 try:
@@ -20,7 +21,8 @@ except ImportError:
 PROFILE = Path(os.environ.get("MA_AGY_PROFILE")
                or Path.home() / ".cache" / "claude-multi-agent" / "agy-profile").expanduser().resolve()
 ROUTES = Path(__file__).with_name("agy_levels.json")
-MODEL = re.compile(r"^gemini-(\d+(?:\.\d+)*)-([a-z][a-z0-9-]*)-(low|medium|high|xhigh|max)$")
+# The version is optional: gemini-4-hydrogen-high, gemini-helium-high.
+MODEL = re.compile(r"^gemini-(?:(\d+(?:\.\d+)*)-)?([a-z][a-z0-9-]*)-(low|medium|high|xhigh|max)$")
 ATTACHMENT_TYPES = {
     "image": {".png", ".jpg", ".jpeg", ".webp"},
     "video": {".mp4"},
@@ -83,7 +85,22 @@ def invoke(args, cwd, timeout, payload=None, allow_read=()):
     )
 
 
-def catalog(cwd):
+def read_text(source):
+    """UTF-8, then BOM-marked UTF-16, then GB18030. Fail clearly instead of guessing."""
+    raw = Path(source).read_bytes()
+    encodings = ["utf-16"] if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ["utf-8-sig", "gb18030"]
+    for encoding in encodings:
+        try:
+            text = raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if "\0" not in text:
+            return text.replace("\r\n", "\n").replace("\r", "\n")
+    raise ValueError(f"{Path(source).name} 不是可识别的文本编码（UTF-8 / UTF-16 / GB18030），请先确认文件类型或转码")
+
+
+def advertised(cwd):
+    """Every model id agy lists, including ones this script cannot parse."""
     run = invoke(["models"], cwd, 60)
     if run.returncode:
         diagnostic = (run.stderr or run.stdout).strip().lower()
@@ -97,26 +114,37 @@ def catalog(cwd):
                              "to the configured loopback proxy. Use the signed-in terminal entry point "
                              "in the current Windows user session.")
         raise ValueError(diagnostic[-1500:])
+    return [fields[0] for fields in map(str.split, run.stdout.splitlines()) if fields]
+
+
+def catalog(cwd, ids=None):
     models = {}
-    for line in run.stdout.splitlines():
-        fields = line.split()
-        match = MODEL.fullmatch(fields[0]) if fields else None
+    for model_id in advertised(cwd) if ids is None else ids:
+        match = MODEL.fullmatch(model_id)
         if match:
             version, family, effort = match.groups()
             key = family, effort
-            candidate = tuple(map(int, version.split("."))), fields[0]
+            # An unversioned id sorts below any numbered release of the same family.
+            candidate = tuple(map(int, (version or "0").split("."))), model_id
             models[key] = max(candidate, models.get(key, candidate))
     if not models:
-        raise ValueError("agy models returned no versioned Gemini model IDs")
+        raise ValueError("agy models returned no recognizable Gemini model IDs")
     return models
+
+
+def role_families(config, role):
+    """A role maps to one family or an ordered preference list. Fallback never changes the effort."""
+    value = config["families"][role]
+    return [value] if isinstance(value, str) else list(value)
 
 
 def select_model(config, models, level):
     role, effort = config["levels"][level]
-    family = config["families"][role]
-    if (family, effort) not in models:
-        raise ValueError(f"No advertised {family}/{effort}. Run --models and check {ROUTES.name}.")
-    return models[family, effort][1]
+    families = role_families(config, role)
+    for family in families:
+        if (family, effort) in models:
+            return models[family, effort][1]
+    raise ValueError(f"No advertised {'/'.join(families)} at {effort}. Run --models and check {ROUTES.name}.")
 
 
 def delegate(cwd, model, prompt, attachments, timeout, schema=None, require_image_reads=False):
@@ -142,6 +170,7 @@ def delegate(cwd, model, prompt, attachments, timeout, schema=None, require_imag
                "--output-format", "stream-json", "--print-timeout", f"{timeout}s"]
     if schema is not None:
         options += ["--json-schema", json.dumps(schema)]
+    turn_start = time.monotonic()
     run = invoke(options,
                  cwd, timeout + 30, json.dumps(message, ensure_ascii=False) + "\n", staged)
     selected, result = None, {}
@@ -167,10 +196,17 @@ def delegate(cwd, model, prompt, attachments, timeout, schema=None, require_imag
     read_receipts = [path.name for path in staged if path.name in completed_reads]
     read_status = f"completed attachments {len(read_receipts)}/{len(staged)}"
     if result.get("finished_reason") == "print_timeout":
-        raise TimeoutError(
+        error = TimeoutError(
             f"Antigravity CLI reached its {timeout}s print timeout before finishing "
-            f"({selected or model}; {read_status})."
+            f"({selected or model}; {read_status}; wall {time.monotonic()-turn_start:.1f}s). "
+            "No final response verified. For a manual short limit, omit --timeout to use the routed default."
         )
+        # Facts for callers that may resume the same conversation. This function still never returns a partial reply.
+        error.conversation_id = result.get("conversation_id")
+        error.staged, error.completed_file_reads = staged, read_receipts
+        error.selected_model = selected
+        error.other_failure = bool(run.returncode or result.get("error"))
+        raise error
     if run.returncode or result.get("status") != "SUCCESS" or result.get("error"):
         diagnostic = run.stderr.strip() or (run.stdout.strip() if not result else "")
         raise ValueError(result.get("error") or diagnostic[-1500:] or "No successful CLI result")
@@ -231,11 +267,11 @@ def main():
         prompt = args.task
         if args.task_file:
             prompt = (sys.stdin.buffer.read().decode("utf-8-sig") if str(args.task_file) == "-"
-                      else args.task_file.read_text(encoding="utf-8-sig"))
+                      else read_text(args.task_file))
         if not prompt or not prompt.strip():
             raise ValueError("Empty task brief")
         for source in args.text_file:
-            prompt += f"\n\n--- {source.name} ---\n" + source.read_text(encoding="utf-8-sig")
+            prompt += f"\n\n--- {source.name} ---\n" + read_text(source)
         attachments = [(kind, path) for kind in ATTACHMENT_TYPES for path in getattr(args, kind)]
         model = select_model(config, models, args.level)
         if args.review_video:

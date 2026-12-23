@@ -92,6 +92,36 @@ function decodeStdin(buf) {
   return buf.toString('utf8').replace(/^﻿/, '');
 }
 
+// 只拦重要成果：交付/发布、文档成品、git 提交推送、规则与配置、较大的代码或文字改动。临时目录里的不算。
+const TEMP = /[\\/](te?mp|var[\\/]folders|scratchpad)[\\/]/i;
+const DOC = /\.(docx|pptx|xlsx|pdf)\b/i;
+const RULES = /(CLAUDE|AGENTS|SKILL)\.md$|(^|[\\/])(settings(\.local)?|routes)\.json$/i;
+const BIG_CHARS = 3000, MANY_FILES = 3;
+function isImportant(calls, cmd) {
+  const files = new Set(); let chars = 0;
+  for (const b of calls) {
+    const i = b.input || {};
+    if (OUTPUT_TOOL.test(b.name) && !/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(b.name)) return true; // 发文件给用户、发布、导出
+    if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(b.name)) {
+      const f = String(i.file_path || i.notebook_path || '');
+      if (TEMP.test(f) || /[\\/]memory[\\/]/.test(f)) continue;
+      if (RULES.test(f) || DOC.test(f)) return true;
+      files.add(f.toLowerCase());
+      chars += String(i.content || i.new_string || i.new_source || '').length + (i.edits || []).reduce((n, e) => n + String(e.new_string || '').length, 0);
+    } else if (SHELL.test(b.name)) {
+      const c = cmd(b).replace(/[^\s"']*(?:[\\/]te?mp[\\/]|[\\/]var[\\/]folders[\\/]|scratchpad)[^\s"']*/gi, 'TEMP'); // 写到临时目录的不算
+      if (/\bgit\s+(-\S+\s+\S+\s+)*(commit|push)\b/.test(c)) return true;
+      if (!SHELL_WRITE.test(c)) continue;
+      if (DOC.test(c) || /(CLAUDE|AGENTS|SKILL)\.md\b/i.test(c)) return true;
+      // 能认出写入目标才按文件计数（同一文件只算一次），认不出的只计字符
+      const targets = [...c.matchAll(/(?:>>?\s*|\b(?:Set-Content|Add-Content|Out-File)\s+(?:-(?:Literal)?(?:File)?Path\s+)?)["']?([\w.\/\\:-]+\.\w+)/gi)].map((m) => m[1]).filter((f) => f !== 'TEMP');
+      for (const f of targets) files.add(f.replace(/\\/g, '/').toLowerCase());
+      if (targets.length || !/TEMP/.test(c)) chars += c.length;
+    }
+  }
+  return files.size >= MANY_FILES || chars >= BIG_CHARS;
+}
+
 const chunks = [];
 process.stdin.on('data', (d) => chunks.push(d));
 process.stdin.on('end', () => {
@@ -117,8 +147,7 @@ process.stdin.on('end', () => {
     const cmd = (b) => String((b.input || {}).command || '');
     if (startedSince(ev.session_id, turnStart)) return; // 本轮 delegate.mjs run 真的开跑过
     if (ok.some((b) => SHELL.test(b.name) && isGeminiInvoke(cmd(b)) && /"completed_file_reads"/.test(results.get(b.id) || ''))) return; // 直接调了 Gemini 入口并拿到回执
-    const produced = ok.some((b) => OUTPUT_TOOL.test(b.name) || (SHELL.test(b.name) && SHELL_WRITE.test(cmd(b))));
-    if (!produced) return;
+    if (!isImportant(ok, cmd)) return;
     process.stdout.write(JSON.stringify({
       decision: 'block',
       reason: `[委派检查] 这一轮用了 ${ok.length} 次工具、产出了文件或改动，但没有派给 Codex/Gemini。收尾前按全局规则判断一次：`

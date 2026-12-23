@@ -39,6 +39,10 @@ function newFamilyNote() {
     now[agent] = Object.keys(fams).filter((f) => !f.startsWith('_') && !known.has(f));
     if (seen) for (const f of now[agent]) if (!(seen[agent] || []).includes(f)) fresh.push(`${agent}: ${fams[f].model || f}`);
   }
+  // 名字格式认不出的型号（_ignored）也提醒，否则新命名会被悄悄漏掉；known_ignored 里是已确认不用的
+  let ign = []; try { ign = JSON.parse(fs.readFileSync(path.join(STATE, 'gemini-catalog.json'), 'utf8')).families._ignored || []; } catch { }
+  now.unparsed = ign.filter((id) => !((routes.gemini || {}).known_ignored || []).includes(id));
+  for (const id of now.unparsed) if (!((seen || {}).unparsed || []).includes(id)) fresh.push(`gemini: ${id}（脚本认不出这个命名格式）`);
   if (!seen || fresh.length) fs.writeFileSync(seenFile, JSON.stringify(now));
   if (!fresh.length) return null;
   return `[新模型家族] CLI 目录里出现 routes.json 没写的新家族：${fresh.join('，')}。它不会被自动启用（同家族新版本才会自动切）。找个合适时机告诉用户，查一下它的定位（可派 Codex/Gemini 联网查），问用户要不要加进 routes.json 的 families 或 excluded。`;

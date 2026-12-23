@@ -290,7 +290,8 @@ def inspect_window(send, cwd, source, prompt, model, span, has_audio, timeout, f
             "frame_times": times, "audio_peak_seconds": peak, **receipt, **extensions}
 
 
-def review_video(send, cwd, model, prompt, source, attachments, focus, precision, timeout, *, overview_proxy=False):
+def review_video(send, cwd, model, prompt, source, attachments, focus, precision, timeout, *, overview_proxy=False,
+                 overview_copy=None):
     duration, fps, has_audio = media_info(source, timeout)
     explicit = [(*span, "dense", "Requested focus") for span in focus]
     explicit += [(*span, "original", "Requested precision review") for span in precision]
@@ -298,7 +299,9 @@ def review_video(send, cwd, model, prompt, source, attachments, focus, precision
     coarse_dir = cwd / "overview"
     coarse_dir.mkdir()
     overview_source = source
-    if overview_proxy or source.suffix.lower() != ".mp4":
+    if overview_copy:  # caller already made a compact copy; localized checks below still use the source
+        overview_source, overview_proxy = overview_copy, True
+    elif overview_proxy or source.suffix.lower() != ".mp4":
         overview_source = cwd / "overview-source.mp4"
         arguments = ["-v", "error", "-nostdin", "-i", source, "-map", "0:v:0",
                      "-map", "0:a:0?", "-c:v", "libx264", "-pix_fmt", "yuv420p",
